@@ -1,0 +1,8 @@
+{
+	"appId": "com.herodiabetes.app",
+	"appName": "Hero Diabetes Manager",
+	"webDir": "dist",
+	"packageClassList": [
+		"LocalNotificationsPlugin"
+	]
+}

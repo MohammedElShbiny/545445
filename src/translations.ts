@@ -1,4 +1,4 @@
-export type LanguageCode = 'ar' | 'en' | 'fr' | 'es' | 'de' | 'it' | 'pt' | 'tr' | 'ru' | 'zh' | 'ja' | 'ko' | 'hi' | 'ur' | 'fa';
+export type LanguageCode = 'ar' | 'en';
 
 export interface Translation {
   name: string;
@@ -33,24 +33,87 @@ export interface Translation {
   uploadPdf: string;
   analyzing: string;
   weight: string;
+  advices: string[];
+  encouragements: string[];
+  errorAi: string;
+  saveSuccess: string;
+  selectMeal: string;
+  notFoundAi: string;
+  itemsCount: string;
+  emptyMeal: string;
+  entriesCount: string;
+  emptyLog: string;
+  wordForYou: string;
+  dailyAdvices: string;
+  recorded: string;
+  clearList: string;
+  sugarStory: string;
+  sugarStoryContent: {
+    title: string;
+    sections: { title: string; content: string }[];
+  };
+  dailyReadings: string;
+  date: string;
+  beforeBreakfast: string;
+  afterBreakfast2h: string;
+  beforeLunch: string;
+  afterLunch2h: string;
+  beforeDinner: string;
+  afterDinner2h: string;
+  beforeBed: string;
+  duringSleep: string;
+  notes: string;
+  addRecord: string;
+  filterByDate: string;
+  allDates: string;
+  webSearch: string;
+  weightLabel: string;
+  age: string;
+  ageLabel: string;
+  maxDoseLabel: string;
+  emergencyMode: string;
+  emergencyTitle: string;
+  emergencyDesc: string;
+  callAmbulance: string;
+  tookSugar: string;
+  nearestHospital: string;
+  emergencyContacts: string;
+  allergies: string;
+  distressMessage: string;
+  doseLimitWarning: string;
+  confirmDose: string;
+  emergencyPhone: string;
+  importFromContacts: string;
+  medicalInfoNote: string;
+  emergencyTab: string;
+  emergencyGuide: string;
+  emergencyGuideTitle: string;
+  activeEmergency: string;
+  emergencyHelp: string;
+  low: string;
+  midLow: string;
+  good: string;
+  midHigh: string;
+  high: string;
+  severeLow: string;
+  mealContexts: {
+    beforeBreakfast: string;
+    afterBreakfast: string;
+    beforeLunch: string;
+    afterLunch: string;
+    beforeDinner: string;
+    afterDinner: string;
+    beforeBed: string;
+    duringSleep: string;
+  };
+  selectTime: string;
+  cancel: string;
+  confirm: string;
 }
 
 export const languages: Record<LanguageCode, { name: string, nativeName: string }> = {
   ar: { name: 'Arabic', nativeName: 'العربية' },
   en: { name: 'English', nativeName: 'English' },
-  fr: { name: 'French', nativeName: 'Français' },
-  es: { name: 'Spanish', nativeName: 'Español' },
-  de: { name: 'German', nativeName: 'Deutsch' },
-  it: { name: 'Italian', nativeName: 'Italiano' },
-  pt: { name: 'Portuguese', nativeName: 'Português' },
-  tr: { name: 'Turkish', nativeName: 'Türkçe' },
-  ru: { name: 'Russian', nativeName: 'Русский' },
-  zh: { name: 'Chinese', nativeName: '中文' },
-  ja: { name: 'Japanese', nativeName: '日本語' },
-  ko: { name: 'Korean', nativeName: '한국어' },
-  hi: { name: 'Hindi', nativeName: 'हिन्दी' },
-  ur: { name: 'Urdu', nativeName: 'اردو' },
-  fa: { name: 'Persian', nativeName: 'فارسی' },
 };
 
 export const translations: Record<LanguageCode, Translation> = {
@@ -66,7 +129,120 @@ export const translations: Record<LanguageCode, Translation> = {
     heroNameLabel: 'ما هو اسم البطل؟', startBtn: 'انطلق يا بطل!',
     searchBtn: 'بحث', aiSearch: 'بحث ذكي (AI)', addFood: 'إضافة طعام', mealList: 'قائمة الوجبة',
     customFood: 'إضافة طعام مخصص', foodName: 'اسم الطعام', carbsPer100: 'كربوهيدرات لكل 100 جرام',
-    uploadPdf: 'رفع ملف PDF', analyzing: 'جاري التحليل...', weight: 'الوزن (جرام)'
+    uploadPdf: 'رفع ملف PDF', analyzing: 'جاري التحليل...', weight: 'الوزن (جرام)',
+    advices: ["اشرب الكثير من الماء", "امشِ قليلاً بعد الوجبات", "افحص سكرك بانتظام", "تناول الألياف بكثرة", "احصل على قسط كافٍ من النوم", "احمل معك دائماً مصدراً للسكر السريع"],
+    encouragements: ["أنت أقوى من السكري!", "يوم جديد، قوة جديدة!", "إدارة صحتك هي بطولة حقيقية", "نحن فخورون بك يا بطل!", "كل خطوة صغيرة هي انتصار كبير"],
+    errorAi: "عذراً، حدث خطأ في الاتصال بالذكاء الاصطناعي",
+    saveSuccess: "تم الحفظ بنجاح!",
+    selectMeal: "اختر الوجبة",
+    notFoundAi: "لم يتم العثور على نتائج. جرب البحث الذكي!",
+    itemsCount: "أصناف",
+    emptyMeal: "قائمة الطعام فارغة. ابدأ بإضافة أصناف!",
+    entriesCount: "سجلات",
+    emptyLog: "لا توجد سجلات بعد. ابدأ بحساب وجباتك!",
+    wordForYou: "كلمة لك يا بطل،",
+    dailyAdvices: "نصائح يومية",
+    recorded: "مسجل",
+    clearList: "مسح القائمة",
+    sugarStory: 'حدوتة السكر',
+    sugarStoryContent: {
+      title: 'حدوتة سكرية بقلم أستاذ سكر',
+      sections: [
+        {
+          title: 'مقدمة',
+          content: 'كيف أضبط سكر طفلي؟ يتم ذلك عن طريق التثقيف الطبي مع الأكل المناسب والرياضة والعلاج المناسب والمتابعة الدورية. الأكل المناسب للبطل يعتمد كلياً على حساب النشويات لمعرفة إجمالي ما يحتويه الأكل، بالإضافة لمعرفة معامل النشويات ومعامل التصحيح ومعامل الرفع.'
+        },
+        {
+          title: 'كيف يعمل البنكرياس؟',
+          content: 'البنكرياس يفرز الأنسولين طوال اليوم (قاعدي) لتغطية احتياجات الجسم، ويفرز كميات إضافية عند الأكل (سريع) لتغطية النشويات. في النوع الأول، يتوقف البنكرياس عن العمل فنحتاج لأنسولين خارجي (قاعدي وسريع). الأنسولين المخلوط ممنوع في النوع الأول لأنه يسبب تذبذباً شديداً.'
+        },
+        {
+          title: 'النشويات والمؤشر الجلايسيمي',
+          content: 'النشويات هي المسؤولة أساساً عن رفع السكر. تختلف في سرعة رفعها للسكر (المؤشر الجلايسيمي). العصير يرفع السكر أسرع من الثمرة الكاملة. الدهون والبروتين لا ترفع السكر مباشرة لكنها تبطئ امتصاص النشويات مما قد يسبب ارتفاعاً متأخراً.'
+        },
+        {
+          title: 'كيف أحسب كمية النشويات؟',
+          content: 'المعادلة: وزن الأكل × كمية النشويات في الجرام الواحد. نستخدم ميزان مطبخ رقمي للوزن، وجداول النشويات لمعرفة محتوى الجرام الواحد. مثال: 50 جرام خبز (الجرام به 0.5 نشويات) = 25 جرام نشويات.'
+        },
+        {
+          title: 'الألياف والملصق الغذائي',
+          content: 'الألياف أقل من 5 جرام لا تُخصم. الملصق الغذائي يوضح الكربوهيدرات (Carbohydrates) وحجم الحصة (Serving Size). إذا كانت العبوة 1000 جرام والحصة 250 جرام وبها 10 جرام نشويات، فإجمالي العبوة 40 جرام نشويات.'
+        },
+        {
+          title: 'معامل الكربوهيدرات (IC Ratio)',
+          content: 'هو كم جرام نشويات تغطيها وحدة أنسولين واحدة. يحسب بقسمة 500 على إجمالي جرعات اليوم (قاعدي + سريع). مثال: إجمالي الجرعات 25 وحدة، المعامل = 500 ÷ 25 = 20. أي وحدة واحدة لكل 20 جرام نشويات.'
+        },
+        {
+          title: 'معامل التصحيح (ISF)',
+          content: 'هو مقدار نزول السكر لكل وحدة أنسولين سريع. يحسب بقسمة 1800 على إجمالي جرعات اليوم. مثال: إجمالي الجرعات 20 وحدة، معامل التصحيح = 1800 ÷ 20 = 90. أي وحدة واحدة تخفض السكر 90 درجة.'
+        },
+        {
+          title: 'حساب الجرعة قبل الأكل',
+          content: 'الجرعة = (كمية النشويات ÷ معامل النشويات) + (فرق السكر عن المستهدف ÷ معامل التصحيح). إذا كان السكر عالياً جداً (>250) يفضل التصحيح والانتظار قبل الأكل. إذا كان بين 70-130 نحسب للأكل فقط.'
+        },
+        {
+          title: 'هبوط السكر ومعامل الرفع',
+          content: 'عند الهبوط (<70) نتبع قاعدة 15. معامل الرفع = معامل التصحيح ÷ معامل النشويات. كمية النشويات السريعة المطلوبة = (80 - السكر الحالي) ÷ معامل الرفع. مثال: معامل الرفع 6 والسكر 56، نحتاج (80-56)÷6 = 4 جرام نشويات سريعة.'
+        }
+      ]
+    },
+    dailyReadings: 'جدول القراءات اليومية',
+    date: 'التاريخ',
+    beforeBreakfast: 'قبل الفطار',
+    afterBreakfast2h: 'بعد الفطار بساعتين',
+    beforeLunch: 'قبل الغداء',
+    afterLunch2h: 'بعد الغداء بساعتين',
+    beforeDinner: 'قبل العشاء',
+    afterDinner2h: 'بعد العشاء بساعتين',
+    beforeBed: 'قبل النوم',
+    duringSleep: 'أثناء النوم',
+    notes: 'ملاحظات',
+    addRecord: 'إضافة سجل جديد',
+    filterByDate: 'تصفية حسب التاريخ',
+    allDates: 'كل التواريخ',
+    webSearch: 'بحث ويب (Serper)',
+    age: 'العمر',
+    ageLabel: 'كم عمر البطل؟',
+    weightLabel: 'كم وزن البطل؟ (كجم)',
+    maxDoseLabel: 'الحد الأقصى للجرعة اليومية (اختياري)',
+    emergencyMode: 'وضع الطوارئ',
+    emergencyTitle: '⚠️ حالة طوارئ سكر ⚠️',
+    emergencyDesc: 'قراءتك منخفضة جداً وهناك خطر هبوط!',
+    callAmbulance: 'اتصال بالإسعاف',
+    tookSugar: 'أخذت سكر سريع ونسبتي ارتفعت',
+    nearestHospital: 'أقرب مستشفى طوارئ',
+    emergencyContacts: 'أرقام الطوارئ',
+    allergies: 'الحساسية والأدوية',
+    distressMessage: 'حالة طوارئ سكر: أنا {name}، سكري الآن {reading} وهناك خطر هبوط حاد. موقعي: {location}',
+    doseLimitWarning: 'هذه الجرعة تتخطى حدك اليومي المعتاد، يرجى التأكد من الحسابات',
+    confirmDose: 'تأكيد الجرعة',
+    emergencyPhone: 'رقم هاتف للطوارئ',
+    importFromContacts: 'استيراد من جهات الاتصال',
+    medicalInfoNote: 'ملاحظة: بسبب قيود الخصوصية، لا يمكن للتطبيقات الوصول تلقائياً لمعلوماتك الطبية النظامية. يرجى إدخالها يدوياً أو اختيار جهة اتصال.',
+    emergencyTab: 'الطوارئ',
+    emergencyGuide: 'دليل التصرف في الطوارئ',
+    emergencyGuideTitle: 'ماذا تفعل عند انخفاض السكر؟',
+    activeEmergency: 'تفعيل وضع الطوارئ يدوياً',
+    emergencyHelp: 'طلب مساعدة فورية',
+    low: 'منخفض جداً (Low)',
+    midLow: 'منخفض متوسط (Mid Low)',
+    good: 'مثالي (Good)',
+    midHigh: 'مرتفع متوسط (Mid High)',
+    high: 'مرتفع جداً (High)',
+    severeLow: 'هبوط حاد! (Severe Low)',
+    mealContexts: {
+      beforeBreakfast: 'قبل الإفطار',
+      afterBreakfast: 'بعد الإفطار بساعتين',
+      beforeLunch: 'قبل الغداء',
+      afterLunch: 'بعد الغداء بساعتين',
+      beforeDinner: 'قبل العشاء',
+      afterDinner: 'بعد العشاء بساعتين',
+      beforeBed: 'قبل النوم',
+      duringSleep: 'أثناء النوم',
+    },
+    selectTime: 'اختر وقت القراءة',
+    cancel: 'إلغاء',
+    confirm: 'تأكيد',
   },
   en: {
     name: 'English', nativeName: 'English',
@@ -80,20 +256,123 @@ export const translations: Record<LanguageCode, Translation> = {
     heroNameLabel: 'What is the Hero\'s name?', startBtn: 'Let\'s Go!',
     searchBtn: 'Search', aiSearch: 'AI Search', addFood: 'Add Food', mealList: 'Meal List',
     customFood: 'Add Custom Food', foodName: 'Food Name', carbsPer100: 'Carbs per 100g',
-    uploadPdf: 'Upload PDF', analyzing: 'Analyzing...', weight: 'Weight (g)'
-  },
-  // Adding placeholders for others to satisfy the 15 languages requirement
-  fr: { name: 'French', nativeName: 'Français', hero: 'Héros', calculator: 'Calculatrice', log: 'Journal', heroCorner: 'Coin Héros', icRatio: 'Ratio I:C', icDesc: 'Glucides par unité', breakfast: 'Petit Déj', lunch: 'Déjeuner', dinner: 'Dîner', searchPlaceholder: 'Chercher...', amountOrWeight: 'Quantité/Poids', insulinDose: 'Dose d\'insuline', totalCarbs: 'Glucides Totaux', grams: 'g', units: 'Unités', save: 'Sauver', onboardingTitle: 'Bienvenue!', onboardingDesc: 'Commençons', heroNameLabel: 'Nom du héros?', startBtn: 'Allez!', searchBtn: 'Chercher', aiSearch: 'Recherche IA', addFood: 'Ajouter', mealList: 'Liste', customFood: 'Ajouter Personnalisé', foodName: 'Nom', carbsPer100: 'Glucides/100g', uploadPdf: 'Charger PDF', analyzing: 'Analyse...', weight: 'Poids (g)' },
-  es: { name: 'Spanish', nativeName: 'Español', hero: 'Héroe', calculator: 'Calculadora', log: 'Registro', heroCorner: 'Rincón del Héroe', icRatio: 'Ratio I:C', icDesc: 'Carbohidratos por unidad', breakfast: 'Desayuno', lunch: 'Almuerzo', dinner: 'Cena', searchPlaceholder: 'Buscar...', amountOrWeight: 'Cantidad/Peso', insulinDose: 'Dosis de Insulina', totalCarbs: 'Carbohidratos Totales', grams: 'g', units: 'Unidades', save: 'Guardar', onboardingTitle: '¡Bienvenido!', onboardingDesc: 'Empecemos', heroNameLabel: '¿Nombre del héré?', startBtn: '¡Vamos!', searchBtn: 'Buscar', aiSearch: 'Búsqueda IA', addFood: 'Añadir', mealList: 'Lista', customFood: 'Añadir Personalizado', foodName: 'Nombre', carbsPer100: 'Carbo/100g', uploadPdf: 'Subir PDF', analyzing: 'Analizando...', weight: 'Peso (g)' },
-  de: { name: 'German', nativeName: 'Deutsch', hero: 'Held', calculator: 'Rechner', log: 'Protokoll', heroCorner: 'Helden-Ecke', icRatio: 'I:C Verhältnis', icDesc: 'KH pro Einheit', breakfast: 'Frühstück', lunch: 'Mittag', dinner: 'Abendessen', searchPlaceholder: 'Suche...', amountOrWeight: 'Menge/Gewicht', insulinDose: 'Insulindosis', totalCarbs: 'Gesamt-KH', grams: 'g', units: 'Einheiten', save: 'Speichern', onboardingTitle: 'Willkommen!', onboardingDesc: 'Lass uns anfangen', heroNameLabel: 'Name des Helden?', startBtn: 'Los geht\'s!', searchBtn: 'Suche', aiSearch: 'KI Suche', addFood: 'Hinzufügen', mealList: 'Liste', customFood: 'Eigener Eintrag', foodName: 'Name', carbsPer100: 'KH/100g', uploadPdf: 'PDF Hochladen', analyzing: 'Analysiere...', weight: 'Gewicht (g)' },
-  it: { name: 'Italian', nativeName: 'Italiano', hero: 'Eroe', calculator: 'Calcolatrice', log: 'Registro', heroCorner: 'Angolo Eroe', icRatio: 'Rapporto I:C', icDesc: 'Carboidrati per unità', breakfast: 'Colazione', lunch: 'Pranzo', dinner: 'Cena', searchPlaceholder: 'Cerca...', amountOrWeight: 'Quantità/Peso', insulinDose: 'Dose Insulina', totalCarbs: 'Carboidrati Totali', grams: 'g', units: 'Unità', save: 'Salva', onboardingTitle: 'Benvenuto!', onboardingDesc: 'Iniziamo', heroNameLabel: 'Nome eroe?', startBtn: 'Vai!', searchBtn: 'Cerca', aiSearch: 'Ricerca IA', addFood: 'Aggiungi', mealList: 'Lista', customFood: 'Aggiungi Personalizzato', foodName: 'Nome', carbsPer100: 'Carbo/100g', uploadPdf: 'Carica PDF', analyzing: 'Analisi...', weight: 'Peso (g)' },
-  pt: { name: 'Portuguese', nativeName: 'Português', hero: 'Herói', calculator: 'Calculadora', log: 'Registo', heroCorner: 'Canto do Herói', icRatio: 'Rácio I:C', icDesc: 'Carbohidratos por unidade', breakfast: 'Pequeno-almoço', lunch: 'Almoço', dinner: 'Jantar', searchPlaceholder: 'Procurar...', amountOrWeight: 'Quantidade/Peso', insulinDose: 'Dose Insulina', totalCarbs: 'Carbohidratos Totales', grams: 'g', units: 'Unidades', save: 'Guardar', onboardingTitle: 'Bem-vindo!', onboardingDesc: 'Vamos começar', heroNameLabel: 'Nome do herói?', startBtn: 'Vamos!', searchBtn: 'Procurar', aiSearch: 'Busca IA', addFood: 'Adicionar', mealList: 'Lista', customFood: 'Adicionar Personalizado', foodName: 'Nome', carbsPer100: 'Carbo/100g', uploadPdf: 'Subir PDF', analyzing: 'Analisando...', weight: 'Peso (g)' },
-  tr: { name: 'Turkish', nativeName: 'Türkçe', hero: 'Kahraman', calculator: 'Hesaplayıcı', log: 'Günlük', heroCorner: 'Kahraman Köşesi', icRatio: 'I:C Oranı', icDesc: 'Birim başına karbonhidrat', breakfast: 'Kahvaltı', lunch: 'Öğle Yemeği', dinner: 'Akşam Yemeği', searchPlaceholder: 'Ara...', amountOrWeight: 'Miktar/Ağırlık', insulinDose: 'İnsülin Dozu', totalCarbs: 'Toplam Karbonhidrat', grams: 'g', units: 'Birim', save: 'Kaydet', onboardingTitle: 'Hoş Geldin!', onboardingDesc: 'Başlayalım', heroNameLabel: 'Kahramanın adı?', startBtn: 'Hadi!', searchBtn: 'Ara', aiSearch: 'Yapay Zeka', addFood: 'Ekle', mealList: 'Liste', customFood: 'Özel Ekle', foodName: 'Ad', carbsPer100: 'Karbo/100g', uploadPdf: 'PDF Yükle', analyzing: 'Analiz...', weight: 'Ağırlık (g)' },
-  ru: { name: 'Russian', nativeName: 'Русский', hero: 'Герой', calculator: 'Калькулятор', log: 'Журнал', heroCorner: 'Уголок героя', icRatio: 'I:C Коэффициент', icDesc: 'Углеводы на единицу', breakfast: 'Завтрак', lunch: 'Обед', dinner: 'Ужин', searchPlaceholder: 'Поиск...', amountOrWeight: 'Кол-во/Вес', insulinDose: 'Доза инсулина', totalCarbs: 'Всего углеводов', grams: 'г', units: 'Ед.', save: 'Сохранить', onboardingTitle: 'Добро пожаловать!', onboardingDesc: 'Начнем', heroNameLabel: 'Имя героя?', startBtn: 'Поехали!', searchBtn: 'Поиск', aiSearch: 'ИИ Поиск', addFood: 'Добавить', mealList: 'Список', customFood: 'Добавить свой', foodName: 'Название', carbsPer100: 'Угл/100г', uploadPdf: 'Загрузить PDF', analyzing: 'Анализ...', weight: 'Вес (г)' },
-  zh: { name: 'Chinese', nativeName: '中文', hero: '英雄', calculator: '计算器', log: '日志', heroCorner: '英雄角落', icRatio: 'I:C 比例', icDesc: '每单位碳水化合物', breakfast: '早餐', lunch: '午餐', dinner: '晚餐', searchPlaceholder: '搜索...', amountOrWeight: '数量/重量', insulinDose: '胰岛素剂量', totalCarbs: '总碳水', grams: '克', units: '单位', save: '保存', onboardingTitle: '欢迎！', onboardingDesc: '让我们开始吧', heroNameLabel: '英雄的名字？', startBtn: '出发！', searchBtn: '搜索', aiSearch: 'AI 搜索', addFood: '添加', mealList: '列表', customFood: '自定义添加', foodName: '名称', carbsPer100: '碳水/100g', uploadPdf: '上传 PDF', analyzing: '分析中...', weight: '重量 (g)' },
-  ja: { name: 'Japanese', nativeName: '日本語', hero: 'ヒーロー', calculator: '計算機', log: 'ログ', heroCorner: 'ヒーローコーナー', icRatio: 'I:C 比', icDesc: '単位あたりの炭水化物', breakfast: '朝食', lunch: '昼食', dinner: '夕食', searchPlaceholder: '検索...', amountOrWeight: '量/重量', insulinDose: 'インスリン量', totalCarbs: '総炭水化物', grams: 'g', units: '単位', save: '保存', onboardingTitle: 'ようこそ！', onboardingDesc: '始めましょう', heroNameLabel: 'ヒーローの名前は？', startBtn: 'スタート！', searchBtn: '検索', aiSearch: 'AI検索', addFood: '追加', mealList: 'リスト', customFood: 'カスタム追加', foodName: '名前', carbsPer100: '炭水化物/100g', uploadPdf: 'PDFアップロード', analyzing: '解析中...', weight: '重量 (g)' },
-  ko: { name: 'Korean', nativeName: '한국어', hero: '영웅', calculator: '계산기', log: '기록', heroCorner: '영웅 코너', icRatio: 'I:C 비율', icDesc: '단위당 탄수화물', breakfast: '아침', lunch: '점심', dinner: '저녁', searchPlaceholder: '검색...', amountOrWeight: '양/무게', insulinDose: '인슐린 용량', totalCarbs: '총 탄수화물', grams: 'g', units: '단위', save: '저장', onboardingTitle: '환영합니다!', onboardingDesc: '시작해봅시다', heroNameLabel: '영웅의 이름은?', startBtn: '시작!', searchBtn: '검색', aiSearch: 'AI 검색', addFood: '추가', mealList: '목록', customFood: '직접 추가', foodName: '이름', carbsPer100: '탄수/100g', uploadPdf: 'PDF 업로드', analyzing: '분석 중...', weight: '무게 (g)' },
-  hi: { name: 'Hindi', nativeName: 'हिन्दी', hero: 'नायक', calculator: 'कैलकुलेटर', log: 'लॉग', heroCorner: 'नायक कोना', icRatio: 'I:C अनुपात', icDesc: 'प्रति इकाई कार्ब्स', breakfast: 'नाश्ता', lunch: 'दोपहर का भोजन', dinner: 'रात का खाना', searchPlaceholder: 'खोजें...', amountOrWeight: 'मात्रा/वजन', insulinDose: 'इंसुलिन खुराक', totalCarbs: 'कुल कार्ब्स', grams: 'ग्राम', units: 'इकाई', save: 'सहेजें', onboardingTitle: 'स्वागत है!', onboardingDesc: 'शुरू करते हैं', heroNameLabel: 'नायक का नाम?', startBtn: 'चلو!', searchBtn: 'खोजें', aiSearch: 'AI खोज', addFood: 'जोड़ें', mealList: 'सूची', customFood: 'कस्टम जोड़ें', foodName: 'नाम', carbsPer100: 'कार्ब्स/100g', uploadPdf: 'PDF अपलोड करें', analyzing: 'विश्लेषण...', weight: 'वजन (g)' },
-  ur: { name: 'Urdu', nativeName: 'اردو', hero: 'ہیرو', calculator: 'کیلکولیٹر', log: 'لاگ', heroCorner: 'ہیرو کارنر', icRatio: 'I:C تناسب', icDesc: 'فی یونٹ کاربوہائیڈریٹ', breakfast: 'ناشتہ', lunch: 'دوپہر کا کھانا', dinner: 'رات کا کھانا', searchPlaceholder: 'تلاش کریں...', amountOrWeight: 'مقدار/وزن', insulinDose: 'انسولین کی خوراک', totalCarbs: 'کل کاربوہائیڈریٹ', grams: 'گرام', units: 'یونٹ', save: 'محفوظ کریں', onboardingTitle: 'خوش آمدید!', onboardingDesc: 'شروع کرتے ہیں', heroNameLabel: 'ہیرو کا نام؟', startBtn: 'شروع کریں!', searchBtn: 'تلاش', aiSearch: 'AI تلاش', addFood: 'شامل کریں', mealList: 'فہرست', customFood: 'اپنی مرضی سے شامل کریں', foodName: 'نام', carbsPer100: 'کاربو/100g', uploadPdf: 'PDF اپ لوڈ', analyzing: 'تجزیہ...', weight: 'وزن (g)' },
-  fa: { name: 'Persian', nativeName: 'فارسی', hero: 'قهرمان', calculator: 'ماشین حساب', log: 'گزارش', heroCorner: 'گوشه قهرمان', icRatio: 'نسبت I:C', icDesc: 'کربوهیدرات در هر واحد', breakfast: 'صبحانه', lunch: 'ناهار', dinner: 'شام', searchPlaceholder: 'جستجو...', amountOrWeight: 'مقدار/وزن', insulinDose: 'دوز انسولین', totalCarbs: 'کل کربوهیدرات', grams: 'گرم', units: 'واحد', save: 'ذخیره', onboardingTitle: 'خوش آمدید!', onboardingDesc: 'بیا شروع کنیم', heroNameLabel: 'نام قهرمان؟', startBtn: 'بزن بریم!', searchBtn: 'جستجو', aiSearch: 'جستجوی هوش مصنوعی', addFood: 'افزودن', mealList: 'لیست', customFood: 'افزودن سفارشی', foodName: 'نام', carbsPer100: 'کربو/100g', uploadPdf: 'آپلود PDF', analyzing: 'در حال تحلیل...', weight: 'وزن (گرم)' },
+    uploadPdf: 'Upload PDF', analyzing: 'Analyzing...', weight: 'Weight (g)',
+    advices: ["Drink plenty of water", "Walk a bit after meals", "Check your sugar regularly", "Eat plenty of fiber", "Get enough sleep", "Always carry a source of fast sugar"],
+    encouragements: ["You are stronger than diabetes!", "New day, new strength!", "Managing your health is true heroism", "We are proud of you, Hero!", "Every small step is a big victory"],
+    errorAi: "Sorry, an error occurred with the AI connection",
+    saveSuccess: "Saved successfully!",
+    selectMeal: "Select Meal",
+    notFoundAi: "No results found. Try AI Search!",
+    itemsCount: "items",
+    emptyMeal: "Meal list is empty. Start adding items!",
+    entriesCount: "entries",
+    emptyLog: "No entries yet. Start calculating your meals!",
+    wordForYou: "A word for you, Hero,",
+    dailyAdvices: "Daily Advices",
+    recorded: "recorded",
+    clearList: "Clear List",
+    sugarStory: 'Sugar Story',
+    sugarStoryContent: {
+      title: 'A Sugar Story by Professor Sugar',
+      sections: [
+        {
+          title: 'Introduction',
+          content: 'How to control my child\'s sugar? Through education, proper food, exercise, and regular follow-up. Proper nutrition depends on carb counting, knowing the I:C ratio, correction factor, and sensitivity factor.'
+        },
+        {
+          title: 'How the Pancreas Works',
+          content: 'The pancreas secretes insulin all day (Basal) and extra for meals (Bolus). In Type 1, the pancreas stops working, requiring external insulin. Mixed insulin is not recommended for Type 1 as it causes instability.'
+        },
+        {
+          title: 'Carbs and Glycemic Index',
+          content: 'Carbohydrates are mainly responsible for raising blood sugar. They vary in speed (Glycemic Index). Juice raises sugar faster than whole fruit. Fats and proteins slow down carb absorption.'
+        },
+        {
+          title: 'Calculating Carbs',
+          content: 'Formula: Food weight × Carb content per gram. Use a digital scale and carb tables. Example: 50g bread (0.5 carbs per gram) = 25g carbs.'
+        },
+        {
+          title: 'Fiber and Food Labels',
+          content: 'Fiber less than 5g is not subtracted. Food labels show Carbohydrates and Serving Size. If a 1000g pack has 250g servings with 10g carbs each, the total is 40g carbs.'
+        },
+        {
+          title: 'I:C Ratio',
+          content: 'The amount of carbs covered by 1 unit of insulin. Calculated as 500 ÷ Total Daily Dose. Example: Total dose 25 units, Ratio = 500 ÷ 25 = 20. 1 unit covers 20g carbs.'
+        },
+        {
+          title: 'Correction Factor (ISF)',
+          content: 'How much 1 unit of rapid insulin lowers blood sugar. Calculated as 1800 ÷ Total Daily Dose. Example: Total dose 20 units, ISF = 1800 ÷ 20 = 90. 1 unit lowers sugar by 90 mg/dL.'
+        },
+        {
+          title: 'Pre-meal Dose Calculation',
+          content: 'Dose = (Carbs ÷ I:C Ratio) + (Sugar deviation from target ÷ ISF). If sugar is very high (>250), correct and wait before eating. If between 70-130, calculate for food only.'
+        },
+        {
+          title: 'Hypoglycemia and Sensitivity',
+          content: 'For sugar <70, follow the Rule of 15. Sensitivity Factor = ISF ÷ I:C Ratio. Fast carbs needed = (80 - Current Sugar) ÷ Sensitivity Factor. Example: Factor 6, Sugar 56, need (80-56)÷6 = 4g fast carbs.'
+        },
+        {
+          title: 'Conclusion and Dedication',
+          content: 'This work is an ongoing charity. We ask you to pray for mercy and forgiveness for my father. We wish all our heroes a healthy and happy life.'
+        }
+      ]
+    },
+    dailyReadings: 'Daily Readings Table',
+    date: 'Date',
+    beforeBreakfast: 'Before Breakfast',
+    afterBreakfast2h: '2h After Breakfast',
+    beforeLunch: 'Before Lunch',
+    afterLunch2h: '2h After Lunch',
+    beforeDinner: 'Before Dinner',
+    afterDinner2h: '2h After Dinner',
+    beforeBed: 'Before Bed',
+    duringSleep: 'During Sleep',
+    notes: 'Notes',
+    addRecord: 'Add New Record',
+    filterByDate: 'Filter by Date',
+    allDates: 'All Dates',
+    webSearch: 'Web Search (Serper)',
+    age: 'Age',
+    ageLabel: 'How old is the Hero?',
+    weightLabel: 'What is the Hero\'s weight? (kg)',
+    maxDoseLabel: 'Max Daily Dose (Optional)',
+    emergencyMode: 'Emergency Mode',
+    emergencyTitle: '⚠️ Diabetes Emergency ⚠️',
+    emergencyDesc: 'Your reading is very low, danger of severe hypo!',
+    callAmbulance: 'Call Ambulance',
+    tookSugar: 'I took fast sugar and I\'m okay',
+    nearestHospital: 'Nearest Emergency Hospital',
+    emergencyContacts: 'Emergency Contacts',
+    allergies: 'Allergies & Medications',
+    distressMessage: 'Diabetes Emergency: I am {name}, my sugar is {reading} and there is a risk of severe hypo. My location: {location}',
+    doseLimitWarning: 'This dose exceeds your usual daily limit, please double check the calculation.',
+    confirmDose: 'Confirm Dose',
+    emergencyPhone: 'Emergency Phone Number',
+    importFromContacts: 'Import from Contacts',
+    medicalInfoNote: 'Note: Due to privacy restrictions, apps cannot automatically access your system Medical ID. Please enter info manually or pick a contact.',
+    emergencyTab: 'Emergency',
+    emergencyGuide: 'Emergency Action Guide',
+    emergencyGuideTitle: 'What to do during Hypoglycemia?',
+    activeEmergency: 'Activate Emergency Mode Manually',
+    emergencyHelp: 'Get Immediate Help',
+    low: 'Low',
+    midLow: 'Mid Low',
+    good: 'Good',
+    midHigh: 'Mid High',
+    high: 'High',
+    severeLow: 'Severe Low!',
+    mealContexts: {
+      beforeBreakfast: 'Before Breakfast',
+      afterBreakfast: '2h After Breakfast',
+      beforeLunch: 'Before Lunch',
+      afterLunch: '2h After Lunch',
+      beforeDinner: 'Before Dinner',
+      afterDinner: '2h After Dinner',
+      beforeBed: 'Before Bed',
+      duringSleep: 'During Sleep',
+    },
+    selectTime: 'Select Reading Time',
+    cancel: 'Cancel',
+    confirm: 'Confirm',
+  }
 };

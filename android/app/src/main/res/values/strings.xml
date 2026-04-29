@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Hero Diabetes Manager</string>
+    <string name="title_activity_main">Hero Diabetes Manager</string>
+    <string name="package_name">com.herodiabetes.app</string>
+    <string name="custom_url_scheme">com.herodiabetes.app</string>
+</resources>
