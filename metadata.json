@@ -1,5 +1,6 @@
 {
   "name": "Hero Sugar | بطل السكر",
   "description": "A clean, modern diabetes management app with a Soft UI aesthetic, designed to help heroes manage their health.",
-  "requestFramePermissions": ["camera", "geolocation", "notifications"]
+  "requestFramePermissions": ["microphone", "geolocation", "notifications", "bluetooth"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

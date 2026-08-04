@@ -3,6 +3,11 @@
 	"appName": "Hero Diabetes Manager",
 	"webDir": "dist",
 	"packageClassList": [
-		"LocalNotificationsPlugin"
+		"CAPCameraPlugin",
+		"FilesystemPlugin",
+		"GeolocationPlugin",
+		"LocalNotificationsPlugin",
+		"PushNotificationsPlugin",
+		"SharePlugin"
 	]
 }

@@ -1,10 +1,34 @@
+/**
+ * FOOD DATABASE & TYPES
+ * This file contains the local database of food items used for carb calculations.
+ * 
+ * DEVELOPER GUIDE FOR EDITING FOODS:
+ * 1. Each food item must implement the `FoodItem` interface.
+ * 2. `carbs` represents the amount of carbohydrates in grams per 100g (or per the specified unit).
+ *    For example, a value of 50 for a unit of "100 جرام" means 50% of the weight is carbohydrates.
+ * 3. The `foodDatabase` list contains items in both Arabic and English.
+ * 4. To add a new food item:
+ *    - In the Arabic section: Add `{ name: "اسم الطعام", carbs: number, unit: "100 جرام" },`
+ *    - In the English section: Add `{ name: "Food Name", carbs: number, unit: "100g" },`
+ */
+
 export interface FoodItem {
   name: string;
-  carbs: number; // per 100g or per serving
-  unit: string;
+  carbs: number; // Carbohydrates in grams per unit (typically per 100g)
+  unit: string;  // Serving size or measurement unit (e.g., "100 جرام", "قطعة")
 }
 
 export const foodDatabase: FoodItem[] = [
+  // أنواع الخبز والمخبوزات المضافة حديثاً
+  { name: "(عيش بلدي / توست )أسمر", carbs: 50, unit: "100 جرام" },
+  { name: "(عيش بلدي / توست )أبيض", carbs: 50, unit: "100 جرام" },
+  { name: "عيش فينو", carbs: 55, unit: "100 جرام" },
+  { name: "عيش محمص", carbs: 56, unit: "100 جرام" },
+  { name: "عيش فينو المجاعات", carbs: 65, unit: "100 جرام" },
+  { name: "بقسماط", carbs: 60, unit: "100 جرام" },
+  { name: "بقسماط مطحون ناعم", carbs: 72, unit: "100 جرام" },
+  { name: "عيش الذرة", carbs: 54, unit: "100 جرام" },
+
   // بقوليات
   { name: "برغل (نيء)", carbs: 76, unit: "100 جرام" },
   { name: "بسلة خضراء مسلوقة", carbs: 12, unit: "100 جرام" },
@@ -343,6 +367,14 @@ export const foodDatabase: FoodItem[] = [
   { name: "معمول بالفستق", carbs: 50, unit: "100 جرام" },
 
   // English Items
+  { name: "Brown Bread / Toast (Baladi)", carbs: 50, unit: "100g" },
+  { name: "White Bread / Toast (Baladi)", carbs: 50, unit: "100g" },
+  { name: "Fino Bread (Samoon)", carbs: 55, unit: "100g" },
+  { name: "Toast / Toasted Bread", carbs: 56, unit: "100g" },
+  { name: "Fino Bread (Low-density / Maja'at style)", carbs: 65, unit: "100g" },
+  { name: "Rusk / Baksamat", carbs: 60, unit: "100g" },
+  { name: "Fine Ground Rusk / Breadcrumbs", carbs: 72, unit: "100g" },
+  { name: "Cornbread", carbs: 54, unit: "100g" },
   { name: "Bulgur (raw)", carbs: 76, unit: "100g" },
   { name: "Green Peas (boiled)", carbs: 12, unit: "100g" },
   { name: "Green Peas (raw)", carbs: 14, unit: "100g" },

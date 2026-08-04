@@ -6,6 +6,14 @@ export interface Translation {
   hero: string;
   calculator: string;
   log: string;
+  glucoseMeter: string;
+  scanDevice: string;
+  scanning: string;
+  stopScan: string;
+  connect: string;
+  syncRecords: string;
+  disconnect: string;
+  lastSync: string;
   heroCorner: string;
   icRatio: string;
   icDesc: string;
@@ -79,7 +87,13 @@ export interface Translation {
   nearestHospital: string;
   emergencyContacts: string;
   allergies: string;
-  distressMessage: string;
+  distressMessageHypo: string;
+  distressMessageHyper: string;
+  monthlyCheckMessage: string;
+  monthlyCheckTable: { hba1c: string; avg: string; status: string }[];
+  hba1cHeader: string;
+  avgGlucoseHeader: string;
+  statusHeader: string;
   doseLimitWarning: string;
   confirmDose: string;
   emergencyPhone: string;
@@ -119,7 +133,7 @@ export const languages: Record<LanguageCode, { name: string, nativeName: string 
 export const translations: Record<LanguageCode, Translation> = {
   ar: {
     name: 'Arabic', nativeName: 'العربية',
-    hero: 'بطل', calculator: 'الحاسبة', log: 'السجل', heroCorner: 'ركن البطل',
+    hero: 'بطل', calculator: 'الحاسبة', log: 'السجل', glucoseMeter: 'جهاز السكر', scanDevice: 'البحث عن جهاز', scanning: 'جاري البحث...', stopScan: 'إيقاف البحث', connect: 'اتصال', syncRecords: 'مزامنة القراءات', disconnect: 'فصل', lastSync: 'آخر مزامنة', heroCorner: 'ركن البطل',
     icRatio: 'معامل الكربوهيدرات', icDesc: 'كم جرام كربوهيدرات لكل وحدة أنسولين',
     breakfast: 'إفطار', lunch: 'غداء', dinner: 'عشاء',
     searchPlaceholder: 'ابحث عن وجبة...', amountOrWeight: 'الكمية او الوزن',
@@ -200,7 +214,7 @@ export const translations: Record<LanguageCode, Translation> = {
     addRecord: 'إضافة سجل جديد',
     filterByDate: 'تصفية حسب التاريخ',
     allDates: 'كل التواريخ',
-    webSearch: 'بحث ويب (Serper)',
+    webSearch: 'بحث ويب',
     age: 'العمر',
     ageLabel: 'كم عمر البطل؟',
     weightLabel: 'كم وزن البطل؟ (كجم)',
@@ -213,7 +227,19 @@ export const translations: Record<LanguageCode, Translation> = {
     nearestHospital: 'أقرب مستشفى طوارئ',
     emergencyContacts: 'أرقام الطوارئ',
     allergies: 'الحساسية والأدوية',
-    distressMessage: 'حالة طوارئ سكر: أنا {name}، سكري الآن {reading} وهناك خطر هبوط حاد. موقعي: {location}',
+    distressMessageHypo: 'حالة طوارئ سكر: أنا {name}، سكري الآن {reading} وهناك خطر هبوط حاد. موقعي: {location}',
+    distressMessageHyper: 'حالة طوارئ سكر: أنا {name}، سكري الآن {reading} وهناك خطر ارتفاع حاد والتسمم الكيتوني. موقعي: {location}',
+    monthlyCheckMessage: 'لقد مر شهر على تسجيلك المستمر! يرجى عمل تحليل نسبة السكر التراكمي (HbA1c) للاطمئنان على صحتك.',
+    monthlyCheckTable: [
+      { hba1c: '6.0%', avg: '126 mg/dL', status: 'ممتاز (قريب من الطبيعي)' },
+      { hba1c: '7.0% (الهدف الذهبي)', avg: '154 mg/dL', status: 'ممتاز ومثالي للمرضى' },
+      { hba1c: '8.0%', avg: '183 mg/dL', status: 'مقبول لكبار السن' },
+      { hba1c: '9.0%', avg: '212 mg/dL', status: 'مرتفع (يحتاج تعديل علاج)' },
+      { hba1c: '10.0%', avg: '240 mg/dL', status: 'مرتفع جداً وخطير' }
+    ],
+    hba1cHeader: 'نسبة السكر التراكمي (HbA1c)',
+    avgGlucoseHeader: 'متوسط السكر (mg/dL)',
+    statusHeader: 'حالة التحكم في السكري',
     doseLimitWarning: 'هذه الجرعة تتخطى حدك اليومي المعتاد، يرجى التأكد من الحسابات',
     confirmDose: 'تأكيد الجرعة',
     emergencyPhone: 'رقم هاتف للطوارئ',
@@ -246,7 +272,7 @@ export const translations: Record<LanguageCode, Translation> = {
   },
   en: {
     name: 'English', nativeName: 'English',
-    hero: 'Hero', calculator: 'Calculator', log: 'Log', heroCorner: 'Hero Corner',
+    hero: 'Hero', calculator: 'Calculator', log: 'Log', glucoseMeter: 'Glucose Meter', scanDevice: 'Scan for Device', scanning: 'Scanning...', stopScan: 'Stop Scan', connect: 'Connect', syncRecords: 'Sync Records', disconnect: 'Disconnect', lastSync: 'Last Sync', heroCorner: 'Hero Corner',
     icRatio: 'I:C Ratio', icDesc: 'Carbs per 1 unit of insulin',
     breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner',
     searchPlaceholder: 'Search for food...', amountOrWeight: 'Amount or Weight',
@@ -331,7 +357,7 @@ export const translations: Record<LanguageCode, Translation> = {
     addRecord: 'Add New Record',
     filterByDate: 'Filter by Date',
     allDates: 'All Dates',
-    webSearch: 'Web Search (Serper)',
+    webSearch: 'Web Search',
     age: 'Age',
     ageLabel: 'How old is the Hero?',
     weightLabel: 'What is the Hero\'s weight? (kg)',
@@ -344,7 +370,19 @@ export const translations: Record<LanguageCode, Translation> = {
     nearestHospital: 'Nearest Emergency Hospital',
     emergencyContacts: 'Emergency Contacts',
     allergies: 'Allergies & Medications',
-    distressMessage: 'Diabetes Emergency: I am {name}, my sugar is {reading} and there is a risk of severe hypo. My location: {location}',
+    distressMessageHypo: 'Diabetes Emergency: I am {name}, my sugar is {reading} and there is a risk of severe hypo. My location: {location}',
+    distressMessageHyper: 'Diabetes Emergency: I am {name}, my sugar is {reading} and there is a risk of severe hyperglycemia/DKA. My location: {location}',
+    monthlyCheckMessage: 'You have completed a month of logging! Please have your HbA1c (glycated hemoglobin) levels analyzed to check your health.',
+    monthlyCheckTable: [
+      { hba1c: '6.0%', avg: '126 mg/dL', status: 'Excellent (Near Normal)' },
+      { hba1c: '7.0% (Golden Goal)', avg: '154 mg/dL', status: 'Excellent and Ideal for patients' },
+      { hba1c: '8.0%', avg: '183 mg/dL', status: 'Acceptable for elderly' },
+      { hba1c: '9.0%', avg: '212 mg/dL', status: 'High (Needs treatment adjustment)' },
+      { hba1c: '10.0%', avg: '240 mg/dL', status: 'Very High and Dangerous' }
+    ],
+    hba1cHeader: 'HbA1c',
+    avgGlucoseHeader: 'Average Glucose (mg/dL)',
+    statusHeader: 'Diabetes Control Status',
     doseLimitWarning: 'This dose exceeds your usual daily limit, please double check the calculation.',
     confirmDose: 'Confirm Dose',
     emergencyPhone: 'Emergency Phone Number',

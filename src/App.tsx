@@ -3,7 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import jsPDF from 'jspdf';
+import html2canvas from 'html2canvas';
+import { secureStorage } from './lib/storage';
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
@@ -14,6 +18,8 @@ import {
   Trophy, 
   Search, 
   Settings, 
+  Menu,
+  ChevronRight,
   RotateCcw,
   Globe, 
   Plus,
@@ -21,9 +27,14 @@ import {
   Apple,
   Utensils,
   Moon,
-  Camera,
+  Sun,
+  Cookie,
+  Clock,
+  Mic,
+  Image as ImageIcon,
   User,
   CheckCircle2,
+  ShieldCheck,
   Lightbulb,
   Heart,
   Trash2,
@@ -48,15 +59,46 @@ import {
   LifeBuoy,
   Scale,
   Target,
+  PieChart,
   UserPlus,
   PlusCircle,
-  AlertCircle
+  AlertCircle,
+  RefreshCw,
+  Key,
+  FileSpreadsheet,
+  Cloud,
+  Lock,
+  Unlock,
+  Flame,
+  Database,
+  Cpu,
+  Terminal,
+  Bug,
+  ExternalLink,
+  Link2,
+  HelpCircle
 } from 'lucide-react';
+import { secretLogger } from './lib/secretLogger';
+import { SecretLogConsole } from './components/SecretLogConsole';
+import { backupToDrive, restoreFromDrive } from './lib/driveSync';
 import { motion, AnimatePresence } from 'motion/react';
+import FlowMap from './components/FlowMap';
+import IsensDeviceConnector from './components/IsensDeviceConnector';
+import SosButton from './components/SosButton';
+import AboutDeveloperModal from './components/AboutDeveloperModal';
+import HeroVoiceAssistant from './components/HeroVoiceAssistant';
+import GoogleHealthConnectorModal from './components/GoogleHealthConnectorModal';
 import { foodDatabase, FoodItem } from './data/foods';
-import { estimateCarbs, CarbEstimation, estimateCarbsWithSearch } from './services/geminiService';
-import { searchFood } from './services/serperService';
+import { estimateCarbs, CarbEstimation, translateFoodNames } from './services/geminiService';
+import { saveReadingsToAndroidDataFolder, loadReadingsFromAndroidDataFolder } from './lib/androidDataStorage';
 import { translations, languages, LanguageCode } from './translations';
+import { requestAllAppPermissions } from './permissions';
+import { setupSosNotificationChannel } from './lib/sosNotifications';
+import { searchOfflineDb } from './offline-db-food';
+import { LocalNotifications } from '@capacitor/local-notifications';
+import { unifiedAiSearch } from './services/unifiedAiService';
+// @ts-ignore
+import reshaper from 'arabic-persian-reshaper';
 
 import { 
   MapContainer, 
@@ -79,6 +121,19 @@ L.Icon.Default.mergeOptions({
 // @ts-ignore
 const MAPTILER_KEY = import.meta.env.VITE_MAPTILER_API_KEY;
 
+const reshapeArabic = (text: string): string => {
+  if (!text) return text;
+  try {
+    if (/[\u0600-\u06FF]/.test(text)) {
+      // @ts-ignore
+      return reshaper.ArabicShaper.convertArabic(text);
+    }
+  } catch (err) {
+    console.error('Error shaping Arabic:', err);
+  }
+  return text;
+};
+
 function MapUpdater({ center }: { center: [number, number] }) {
   const map = useMap();
   useEffect(() => {
@@ -87,7 +142,7 @@ function MapUpdater({ center }: { center: [number, number] }) {
   return null;
 }
 
-type MealType = 'breakfast' | 'lunch' | 'dinner';
+type MealType = 'breakfast' | 'lunch' | 'dinner' | 'snack';
 
 interface MealItem {
   id: string;
@@ -101,9 +156,18 @@ interface HistoryEntry {
   id: string;
   date: string;
   meal: MealType;
+  mealTiming?: 'before' | 'after';
+  icRatioUsed?: number;
   carbs: number;
   insulin: number;
   items: MealItem[];
+}
+
+export interface ExtraReading {
+  id: string;
+  time: string;
+  label: string;
+  mgdl: string;
 }
 
 interface DailyReading {
@@ -118,38 +182,266 @@ interface DailyReading {
   beforeBed: string;
   duringSleep: string;
   notes: string;
+  extraReadings?: ExtraReading[];
 }
 
-const ADVICES = [
-  "اشرب الكثير من الماء للمساعدة في تنظيم مستويات السكر.",
-  "المشي لمدة 15 دقيقة بعد الوجبات يساعد بشكل كبير.",
-  "تأكد من فحص السكر بانتظام يا بطل!",
-  "الألياف الموجودة في الخضروات تبطئ امتصاص السكر.",
-  "النوم الجيد يساعد جسمك على استخدام الأنسولين بشكل أفضل.",
-  "دائماً احمل معك مصدراً سريعاً للسكر لحالات الهبوط.",
-];
+interface AutoBackup {
+  id: string;
+  timestamp: number;
+  dateStr: string;
+  dailyReadingsCount: number;
+  reason: string;
+  data: string;
+}
 
-const ENCOURAGEMENTS = [
-  "أنت أقوى من السكري يا بطل!",
-  "يوم جديد، قوة جديدة، أنت مذهل!",
-  "إدارتك لصحتك هي بطولتك الحقيقية.",
-  "فخورون بك وبانضباطك يا بطل الأبطال.",
-  "كل خطوة صغيرة هي انتصار كبير.",
-];
+const HERO_CONTENT = {
+  encouragements: {
+    en: [
+      "You are stronger than diabetes, Hero!",
+      "New day, new strength. You are amazing!",
+      "Managing your health is your true superpower.",
+      "We're proud of your discipline, Champion.",
+      "Every small step is a massive victory."
+    ],
+    ar: [
+      "أنت أقوى من السكري يا بطل!",
+      "يوم جديد، قوة جديدة، أنت مذهل!",
+      "إدارتك لصحتك هي بطولتك الحقيقية.",
+      "فخورون بك وبانضباطك يا بطل الأبطال.",
+      "كل خطوة صغيرة هي انتصار كبير."
+    ]
+  },
+  advices: [
+    {
+      en: {
+        title: "Carb Counting Mastery",
+        text: "Hero, mastering carb counting is your secret weapon! Focus on net carbs by subtracting fiber. It helps you precisely match your insulin for perfectly balanced energy levels."
+      },
+      ar: {
+        title: "احتراف حساب الكربوهيدرات",
+        text: "يا بطل، إتقان حساب الكربوهيدرات هو سلاحك السري! ركز على الكربوهيدرات الصافية بخصم الألياف. هذا يساعدك على مطابقة الأنسولين بدقة للحصول على طاقة متوازنة."
+      }
+    },
+    {
+      en: {
+        title: "The Power of Movement",
+        text: "Every step counts! Regular exercise acts like invisible insulin for your body, making your cells more receptive and keeping your glucose levels steady. Stay active, stay strong!"
+      },
+      ar: {
+        title: "قوة الحركة والنشاط",
+        text: "كل خطوة محسوبة! التمرين المنتظم يعمل كأنسولين خفي لجسمك، مما يجعل خلاياك أكثر استجابة ويحافظ على استقرار مستويات السكر. ابق نشطاً وقوياً!"
+      }
+    },
+    {
+      en: {
+        title: "Meal Prep Like a Pro",
+        text: "A prepared Hero is an unbeatable Hero. Prepping healthy meals in advance reduces impulsive eating, controls portions, and ensures you always have diabetes-friendly fuel ready."
+      },
+      ar: {
+        title: "تجهيز الوجبات باحترافية",
+        text: "البطل المستعد لا يُهزم. تجهيز وجبات صحية مسبقاً يقلل من الأكل الاندفاعي، ويتحكم في الحصص، ويضمن لك دائماً وقوداً مناسباً للسكري جاهزاً لك."
+      }
+    },
+    {
+      en: {
+        title: "Smart Snacks",
+        text: "Arm yourself with smart snacks! Nuts, seeds, and Greek yogurt provide protein and healthy fats that stabilize your blood sugar without the sudden spikes. True Hero fuel."
+      },
+      ar: {
+        title: "وجبات خفيفة ذكية",
+        text: "سلح نفسك بالوجبات الخفيفة الذكية! المكسرات، البذور، والزبادي اليوناني توفر بروتيناً ودهوناً صحية تستقر بها مستويات السكر دون ارتفاعات مفاجئة. وقود الأبطال الحقيقي."
+      }
+    },
+    {
+      en: {
+        title: "Hydration Station",
+        text: "Never underestimate water, Hero. Staying hydrated helps your kidneys flush out excess glucose. Keep that water bottle handy and keep your body running at peak performance!"
+      },
+      ar: {
+        title: "محطة الترطيب",
+        text: "لا تستهن بالماء أبداً يا بطل. البقاء رطباً يساعد كليتيك على طرد السكر الزائد. أبقِ زجاجة الماء في متناول يدك وحافظ على عمل جسمك بأعلى أداء!"
+      }
+    }
+  ]
+};
+
+
+
+
+const getLocalYMD = (date: Date = new Date()) => {
+  return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+};
 
 export default function App() {
+  // Unified Brain Search State
+  const [isUnifiedLoading, setIsUnifiedLoading] = useState(false);
+  const [unifiedStatusMessage, setUnifiedStatusMessage] = useState<{ system: string; source: string } | null>(null);
+
   // User State
   const [userName, setUserName] = useState('');
   const [userAge, setUserAge] = useState<number | ''>('');
+  const [userGender, setUserGender] = useState<'male' | 'female'>('male');
   const [userWeight, setUserWeight] = useState<number | ''>('');
   const [userImage, setUserImage] = useState<string | null>(null);
   const [isOnboarded, setIsOnboarded] = useState(false);
+
+  // Child Health & Growth Assessment State (For age < 15)
+  const [showChildHealthModal, setShowChildHealthModal] = useState(false);
+  const [childHeight, setChildHeight] = useState<number | ''>('');
+  const [childHeartStatus, setChildHeartStatus] = useState<'normal' | 'pending' | 'checked'>('pending');
+  const [childStomachStatus, setChildStomachStatus] = useState<'normal' | 'pending' | 'celiac_tested'>('pending');
+  const [childPhysicalNotes, setChildPhysicalNotes] = useState('');
+
+  // Daily Insulin Goal / Max Dose Modal State
+  const [showInsulinGoalModal, setShowInsulinGoalModal] = useState(false);
+  const [tempMaxDoseInput, setTempMaxDoseInput] = useState<number | ''>(40);
   const [language, setLanguage] = useState<LanguageCode>('ar');
   const [showLangModal, setShowLangModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showAboutDeveloperModal, setShowAboutDeveloperModal] = useState(false);
+  const [showVoiceAssistantModal, setShowVoiceAssistantModal] = useState(false);
+  const [showGoogleHealthModal, setShowGoogleHealthModal] = useState(false);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+
+  const handleGoogleHealthSync = (remoteGlucose: any[], remoteInsulin: any[]) => {
+    if (remoteGlucose && remoteGlucose.length > 0) {
+      const newHistoryEntries: HistoryEntry[] = remoteGlucose.map(rg => ({
+        id: `gh-${rg.timestamp}`,
+        date: new Date(rg.timestamp).toLocaleString(),
+        meal: (rg.mealType as MealType) || 'breakfast',
+        mealTiming: 'before',
+        carbs: 0,
+        insulin: 0,
+        items: [{ id: `gh-item-${rg.timestamp}`, name: `Google Health Glucose: ${rg.value} mg/dL`, carbsPer100g: 0, weight: 1, unit: 'g' }]
+      }));
+
+      setHistory(prev => [...newHistoryEntries, ...prev].slice(0, 500));
+    }
+
+    showToast(
+      language === 'ar' 
+        ? '🟢 تمت مزامنة القراءات والبيانات مع Google Health Connect SDK!' 
+        : '🟢 Synced readings & data with Google Health Connect SDK!'
+    );
+  };
+
+  const handleLogVoiceMealItems = (items: Array<{ name: string; weight: number; carbsPer100g: number }>, targetMeal: string) => {
+    if (targetMeal && targetMeal !== meal) {
+      setMeal(targetMeal as MealType);
+    }
+    const newItems: MealItem[] = items.map(item => ({
+      id: Date.now().toString() + Math.random().toString().slice(2, 6),
+      name: item.name,
+      weight: Number(item.weight) || 100,
+      carbsPer100g: Number(item.carbsPer100g) || 15,
+      unit: 'g'
+    }));
+
+    setCurrentMealItems(prev => [...prev, ...newItems]);
+    showToast(
+      language === 'ar' 
+        ? `🎙️ تم إضافة عناصر الوجبة بنجاح لحاسبة الأنسولين!` 
+        : `🎙️ Voice meal items added successfully to insulin calculator!`
+    );
+  };
+
+  // Secret Code & Request Log History Console State
+  const [isSecretConsoleOpen, setIsSecretConsoleOpen] = useState(false);
+  const isSecretConsoleUnlocked = userName.trim().toLowerCase() === 'test';
+
+  useEffect(() => {
+    if (isSecretConsoleUnlocked) {
+      secretLogger.addLog({
+        type: 'system',
+        category: 'system',
+        title: `🔓 Secret Code Log History Activated by username "${userName}"`,
+        details: {
+          userName,
+          unlockedAt: new Date().toISOString(),
+          status: 'Full network (fetch/XHR), console errors, warnings, and code execution logging enabled.'
+        }
+      });
+    }
+  }, [isSecretConsoleUnlocked, userName]);
+  
+  // Dark Mode State
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    return secureStorage.getItem('hero_dark_mode') === 'true';
+  });
+
+  useEffect(() => {
+    if (darkMode) {
+      document.documentElement.classList.add('dark');
+      secureStorage.setItem('hero_dark_mode', 'true');
+    } else {
+      document.documentElement.classList.remove('dark');
+      secureStorage.setItem('hero_dark_mode', 'false');
+    }
+  }, [darkMode]);
+  
+  // Settings Tab States
+  const [settingsTab, setSettingsTab] = useState<'general' | 'hotSettings' | 'doctorSettings' | 'api' | 'flowMap'>('general');
   
   // App State
-  const [icRatio, setIcRatio] = useState(10);
+  const isMounted = useRef(true);
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+    };
+  }, []);
+
+  const [breakfastIc, setBreakfastIc] = useState<number>(() => {
+    const saved = secureStorage.getItem('hero_ic_breakfast');
+    if (saved) return Number(saved);
+    const legacy = secureStorage.getItem('hero_ic') || secureStorage.getItem('hero_ic_ratio');
+    return legacy ? Number(legacy) : 15;
+  });
+
+  const [lunchIc, setLunchIc] = useState<number>(() => {
+    const saved = secureStorage.getItem('hero_ic_lunch');
+    if (saved) return Number(saved);
+    const legacy = secureStorage.getItem('hero_ic') || secureStorage.getItem('hero_ic_ratio');
+    return legacy ? Number(legacy) : 18;
+  });
+
+  const [dinnerIc, setDinnerIc] = useState<number>(() => {
+    const saved = secureStorage.getItem('hero_ic_dinner');
+    if (saved) return Number(saved);
+    const legacy = secureStorage.getItem('hero_ic') || secureStorage.getItem('hero_ic_ratio');
+    return legacy ? Number(legacy) : 12;
+  });
+
+  const [snackIc, setSnackIc] = useState<number>(() => {
+    const saved = secureStorage.getItem('hero_ic_snack');
+    if (saved) return Number(saved);
+    const legacy = secureStorage.getItem('hero_ic') || secureStorage.getItem('hero_ic_ratio');
+    return legacy ? Number(legacy) : 20;
+  });
+
+  const [mealTiming, setMealTiming] = useState<'before' | 'after'>('before');
+
+  const updateMealIc = (targetMeal: MealType, val: number) => {
+    const clamped = Math.max(1, Math.round(val));
+    if (targetMeal === 'breakfast') {
+      setBreakfastIc(clamped);
+      secureStorage.setItem('hero_ic_breakfast', clamped.toString());
+    } else if (targetMeal === 'lunch') {
+      setLunchIc(clamped);
+      secureStorage.setItem('hero_ic_lunch', clamped.toString());
+    } else if (targetMeal === 'dinner') {
+      setDinnerIc(clamped);
+      secureStorage.setItem('hero_ic_dinner', clamped.toString());
+    } else if (targetMeal === 'snack') {
+      setSnackIc(clamped);
+      secureStorage.setItem('hero_ic_snack', clamped.toString());
+    }
+  };
+
+  const [icRatio, setIcRatio] = useState(() => {
+    const saved = secureStorage.getItem('hero_ic') || secureStorage.getItem('hero_ic_ratio');
+    return saved ? Number(saved) : 10;
+  });
   const [maxDailyDose, setMaxDailyDose] = useState<number | ''>('');
   const [emergencyPhones, setEmergencyPhones] = useState<string[]>([]);
   const [allergies, setAllergies] = useState('');
@@ -160,13 +452,17 @@ export default function App() {
   const [isDoseWarning, setIsDoseWarning] = useState(false);
   const [totalInsulinToday, setTotalInsulinToday] = useState(0);
   const [activeTab, setActiveTab] = useState('sugarStory');
+
+  // State cleanup on tab transition (navigating between Dashboard and Search pages)
+  useEffect(() => {
+    setSearchQuery('');
+    setIsAiLoading(false);
+  }, [activeTab]);
   const [meal, setMeal] = useState<MealType>('breakfast');
   const [currentMealItems, setCurrentMealItems] = useState<MealItem[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [isAiLoading, setIsAiLoading] = useState(false);
-  const [isSerperLoading, setIsSerperLoading] = useState(false);
-  const [isPdfLoading, setIsPdfLoading] = useState(false);
 
   // Custom Food Form
   const [showCustomForm, setShowCustomForm] = useState(false);
@@ -176,15 +472,515 @@ export default function App() {
 
   // Daily Readings State
   const [dailyReadings, setDailyReadings] = useState<DailyReading[]>([]);
-  const [logDateFilter, setLogDateFilter] = useState(new Date().toISOString().split('T')[0]);
+  const [logDateFilter, setLogDateFilter] = useState(getLocalYMD());
+  const [graphFilter, setGraphFilter] = useState<'day'|'week'|'month'|'3months'|'all'>('all');
 
   // Notification State
   const [mgDl, setMgDl] = useState<number | ''>('');
+  const [showMonthlyCheck, setShowMonthlyCheck] = useState<boolean>(false);
+  const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
+
+  // Hot Settings
+  const [lowSugarThreshold, setLowSugarThreshold] = useState<number>(() => {
+    const saved = secureStorage.getItem('hero_low_threshold');
+    return saved ? Number(saved) : 70;
+  });
+  const [highSugarThreshold, setHighSugarThreshold] = useState<number>(() => {
+    const saved = secureStorage.getItem('hero_high_threshold');
+    return saved ? Number(saved) : 230;
+  });
+  const [isfFactor, setIsfFactor] = useState<number>(() => {
+    const saved = secureStorage.getItem('hero_isf_factor');
+    return saved ? Number(saved) : 50;
+  });
+  const [notificationGapMinutes, setNotificationGapMinutes] = useState<number>(() => {
+    const saved = secureStorage.getItem('hero_notification_gap');
+    return saved ? Number(saved) : 120; // 2 hours
+  });
+  const [hba1cReminderMonths, setHba1cReminderMonths] = useState<number>(() => {
+    const saved = secureStorage.getItem('hero_hba1c_reminder_months');
+    return saved ? Number(saved) : 3; // 3 months
+  });
+
+  // Doctor Emergency Settings (from the provided medical instructions sheet)
+  const [emergencyHighThreshold, setEmergencyHighThreshold] = useState<number>(() => {
+    const saved = secureStorage.getItem('hero_em_high_threshold');
+    return saved ? Number(saved) : 250;
+  });
+  const [emergencyHighDose, setEmergencyHighDose] = useState<number>(() => {
+    const saved = secureStorage.getItem('hero_em_high_dose');
+    return saved ? Number(saved) : 2;
+  });
+  const [emergencyAcetoneDose, setEmergencyAcetoneDose] = useState<number>(() => {
+    const saved = secureStorage.getItem('hero_em_acetone_dose');
+    return saved ? Number(saved) : 3;
+  });
+  const [emergencyHoneySpoons, setEmergencyHoneySpoons] = useState<number>(() => {
+    const saved = secureStorage.getItem('hero_em_honey_spoons');
+    return saved ? Number(saved) : 1;
+  });
+  const [emergencyJuiceMl, setEmergencyJuiceMl] = useState<number>(() => {
+    const saved = secureStorage.getItem('hero_em_juice_ml');
+    return saved ? Number(saved) : 150;
+  });
+  const [emergencyGlucagonAmpoule, setEmergencyGlucagonAmpoule] = useState<number>(() => {
+    const saved = secureStorage.getItem('hero_em_glucagon_ampoule');
+    return saved ? Number(saved) : 0.5;
+  });
+  const [emergencyDoctorGlucoseCc, setEmergencyDoctorGlucoseCc] = useState<number>(() => {
+    const saved = secureStorage.getItem('hero_em_glucose_cc');
+    return saved ? Number(saved) : 20;
+  });
+
+  const [isDoctorUnlocked, setIsDoctorUnlocked] = useState(false);
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (dailyReadings.length >= 30) {
+      const lastCheck = secureStorage.getItem('hero_last_hba1c_check');
+      const now = Date.now();
+      const intervalMs = hba1cReminderMonths * 30 * 24 * 60 * 60 * 1000;
+      if (!lastCheck || (now - parseInt(lastCheck)) > intervalMs) {
+        setShowMonthlyCheck(true);
+      }
+    }
+  }, [dailyReadings.length, hba1cReminderMonths]);
+
   const [trend, setTrend] = useState<'flat' | 'down' | 'doubleDown' | 'up' | 'doubleUp'>('flat');
-  const [degludecTime, setDegludecTime] = useState('22:00');
+  const [degludecTime, setDegludecTime] = useState(() => {
+    return secureStorage.getItem('hero_degludec_time') || '22:00';
+  });
+
+  // ==========================================
+  // DEVELOPER HELP: SENSITIVITY STATE COORDINATOR
+  // ==========================================
+  // To simplify patient planning, the user requested that "معامل الكربوهيدرات" (icRatio / Carb Ratio) 
+  // and "معامل حساسية الأنسولين" (isfFactor / Insulin Sensitivity Factor) remain in sync. 
+  // Modifying either parameter automatically triggers a state change in the other.
+  //
+  // 1. Carb Ratio (icRatio) updates trigger an update to Insulin Sensitivity Factor (isfFactor)
+  useEffect(() => {
+    if (isfFactor !== icRatio) {
+      setIsfFactor(icRatio);
+      secureStorage.setItem('hero_isf_factor', icRatio.toString());
+    }
+  }, [icRatio]);
+
+  // 2. Insulin Sensitivity Factor (isfFactor) updates trigger an update to Carb Ratio (icRatio)
+  useEffect(() => {
+    if (icRatio !== isfFactor) {
+      setIcRatio(isfFactor);
+      secureStorage.setItem('hero_ic', isfFactor.toString());
+      secureStorage.setItem('hero_ic_ratio', isfFactor.toString());
+    }
+  }, [isfFactor]);
+
   const [advice, setAdvice] = useState('');
   const [isNotificationEnabled, setIsNotificationEnabled] = useState(false);
   const [showMealSelection, setShowMealSelection] = useState(false);
+  const [showCustomTimeInput, setShowCustomTimeInput] = useState(false);
+  const [customTimeVal, setCustomTimeVal] = useState('');
+  const [customLabelVal, setCustomLabelVal] = useState('');
+  const [excelExport, setExcelExport] = useState<{show: boolean, path: string}>({show: false, path: ''});
+  const [isExporting, setIsExporting] = useState<boolean>(false);
+  const [exportSuccessMessage, setExportSuccessMessage] = useState<string>('');
+
+  const exportLogsToExcelManual = async () => {
+    try {
+      setIsExporting(true);
+      setExportSuccessMessage('');
+      const XLSX = await import('xlsx');
+      
+      const filteredReadings = logDateFilter 
+        ? dailyReadings.filter(r => r.date === logDateFilter)
+        : dailyReadings;
+
+      const exportData = filteredReadings.map(r => {
+        if (language === 'ar') {
+          return {
+            'التاريخ': r.date,
+            'قبل الفطور': r.beforeBreakfast || '-',
+            'بعد الفطور بساعتين': r.afterBreakfast2h || '-',
+            'قبل الغداء': r.beforeLunch || '-',
+            'بعد الغداء بساعتين': r.afterLunch2h || '-',
+            'قبل العشاء': r.beforeDinner || '-',
+            'بعد العشاء بساعتين': r.afterDinner2h || '-',
+            'قبل النوم': r.beforeBed || '-',
+            'أثناء النوم': r.duringSleep || '-',
+            'الملاحظات': r.notes || '-'
+          };
+        } else {
+          return {
+            'Date': r.date,
+            'Before Breakfast': r.beforeBreakfast || '-',
+            'After Breakfast 2h': r.afterBreakfast2h || '-',
+            'Before Lunch': r.beforeLunch || '-',
+            'After Lunch 2h': r.afterLunch2h || '-',
+            'Before Dinner': r.beforeDinner || '-',
+            'After Dinner 2h': r.afterDinner2h || '-',
+            'Before Bed': r.beforeBed || '-',
+            'During Sleep': r.duringSleep || '-',
+            'Notes': r.notes || '-'
+          };
+        }
+      });
+      
+      const ws = XLSX.utils.json_to_sheet(exportData);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Sugar Logs");
+      
+      const fileName = `blood_sugar_logs_${getLocalYMD()}.xlsx`;
+
+      if (Capacitor.isNativePlatform()) {
+        const base64Data = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' });
+        const result = await Filesystem.writeFile({
+          path: fileName,
+          data: base64Data,
+          directory: Directory.Documents,
+        });
+        setExcelExport({ show: true, path: result.uri });
+        setExportSuccessMessage(language === 'ar' ? 'تم تصدير ملف Excel بنجاح!' : 'Excel export successful!');
+      } else {
+        XLSX.writeFile(wb, fileName);
+        setExcelExport({ show: true, path: 'Downloads' });
+        setExportSuccessMessage(language === 'ar' ? 'تم تصدير ملف Excel وتحميله بنجاح!' : 'Excel file exported and downloaded successfully!');
+      }
+    } catch (e) {
+      console.error('Error exporting to Excel manual', e);
+      alert(language === 'ar' ? 'خطأ في تصدير Excel' : 'Error exporting Excel');
+    } finally {
+      setIsExporting(false);
+      setTimeout(() => setExportSuccessMessage(''), 5000);
+    }
+  };
+
+  const exportLogsToPhotoManual = async () => {
+    try {
+      setIsExporting(true);
+      setExportSuccessMessage('');
+      const element = document.getElementById('sugar-report-capture-element');
+      if (!element) {
+        throw new Error('Capture element not found');
+      }
+
+      const canvas = await html2canvas(element, {
+        scale: 1.25,
+        useCORS: true,
+        allowTaint: true,
+        backgroundColor: darkMode ? '#0f172a' : '#f8fafc'
+      });
+
+      const imageURI = canvas.toDataURL('image/jpeg', 0.85);
+      const fileName = `blood_sugar_report_${getLocalYMD()}.png`;
+
+      if (Capacitor.isNativePlatform()) {
+        const base64Data = imageURI.replace(/^data:image\/(png|jpg|jpeg);base64,/, '');
+        const result = await Filesystem.writeFile({
+          path: fileName,
+          data: base64Data,
+          directory: Directory.Documents,
+        });
+        setExportSuccessMessage(language === 'ar' ? `تم حفظ الصورة في المستندات: ${fileName}` : `Photo saved to Documents: ${fileName}`);
+        
+        try {
+          await Share.share({
+            title: language === 'ar' ? 'تقرير سجلات السكري' : 'Blood Sugar Log Report',
+            text: language === 'ar' ? 'تقرير قياسات السكر اليومي' : 'Daily Sugar readings report',
+            url: result.uri,
+            dialogTitle: language === 'ar' ? 'مشاركة التقرير' : 'Share Report'
+          });
+        } catch (shareErr) {
+          console.log('Share canceled or not supported', shareErr);
+        }
+      } else {
+        const link = document.createElement('a');
+        link.download = fileName;
+        link.href = imageURI;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setExportSuccessMessage(language === 'ar' ? 'تم تحميل صورة التقرير بنجاح!' : 'Report image downloaded successfully!');
+      }
+    } catch (e) {
+      console.error('Error exporting image', e);
+      alert(language === 'ar' ? 'خطأ في تصدير الصورة' : 'Error exporting photo');
+    } finally {
+      setIsExporting(false);
+      setTimeout(() => setExportSuccessMessage(''), 5000);
+    }
+  };
+
+  const exportLogsToPDFManual = async () => {
+    try {
+      setIsExporting(true);
+      setExportSuccessMessage('');
+      const element = document.getElementById('sugar-report-capture-element');
+      if (!element) {
+        throw new Error('Capture element not found');
+      }
+
+      const canvas = await html2canvas(element, {
+        scale: 1.25,
+        useCORS: true,
+        allowTaint: true,
+        backgroundColor: darkMode ? '#0f172a' : '#f8fafc'
+      });
+
+      const imgWidth = 297; // A4 landscape width in mm
+      const pageHeight = 210; // A4 landscape height in mm
+      const imgHeight = (canvas.height * imgWidth) / canvas.width;
+      
+      const doc = new jsPDF({
+        orientation: 'landscape',
+        unit: 'mm',
+        format: 'a4'
+      });
+
+      const imgData = canvas.toDataURL('image/jpeg', 0.85);
+      doc.addImage(imgData, 'JPEG', 0, 0, imgWidth, imgHeight);
+      
+      const fileName = `blood_sugar_report_${getLocalYMD()}.pdf`;
+
+      if (Capacitor.isNativePlatform()) {
+        const base64Data = doc.output('datauristring').replace(/^data:application\/pdf;filename=.*?;base64,/, '').replace(/^data:application\/pdf;base64,/, '');
+        const result = await Filesystem.writeFile({
+          path: fileName,
+          data: base64Data,
+          directory: Directory.Documents,
+        });
+        setExportSuccessMessage(language === 'ar' ? `تم حفظ ملف PDF: ${fileName}` : `PDF saved: ${fileName}`);
+        
+        try {
+          await Share.share({
+            title: language === 'ar' ? 'تقرير السكري PDF' : 'Sugar Report PDF',
+            text: language === 'ar' ? 'تقرير سجل السكري اليومي' : 'Daily Blood Sugar Log PDF Report',
+            url: result.uri,
+            dialogTitle: language === 'ar' ? 'مشاركة التقرير' : 'Share Report'
+          });
+        } catch (shareErr) {
+          console.log('Share canceled or not supported', shareErr);
+        }
+      } else {
+        doc.save(fileName);
+        setExportSuccessMessage(language === 'ar' ? 'تم تحميل ملف PDF بنجاح!' : 'PDF report downloaded successfully!');
+      }
+    } catch (e) {
+      console.error('Error exporting PDF', e);
+      alert(language === 'ar' ? 'خطأ في تصدير PDF' : 'Error exporting PDF');
+    } finally {
+      setIsExporting(false);
+      setTimeout(() => setExportSuccessMessage(''), 5000);
+    }
+  };
+
+  const exportLogsToExcel = async () => {
+    try {
+      const XLSX = await import('xlsx');
+      
+      const exportData = dailyReadings.map(r => ({
+        Date: r.date,
+        'Before Breakfast': r.beforeBreakfast,
+        'After Breakfast 2h': r.afterBreakfast2h,
+        'Before Lunch': r.beforeLunch,
+        'After Lunch 2h': r.afterLunch2h,
+        'Before Dinner': r.beforeDinner,
+        'After Dinner 2h': r.afterDinner2h,
+        'Before Bed': r.beforeBed,
+        'During Sleep': r.duringSleep,
+        'Notes': r.notes
+      }));
+      
+      const ws = XLSX.utils.json_to_sheet(exportData);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Sugar Logs");
+      
+      const fileName = `blood_sugar_logs_${getLocalYMD()}.xlsx`;
+
+      if (Capacitor.isNativePlatform()) {
+        const base64Data = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' });
+        const result = await Filesystem.writeFile({
+          path: fileName,
+          data: base64Data,
+          directory: Directory.Documents,
+        });
+        setExcelExport({ show: true, path: result.uri });
+        secureStorage.setItem('hero_last_excel_export', Date.now().toString());
+      } else {
+        XLSX.writeFile(wb, fileName);
+        setExcelExport({ show: true, path: 'Downloads Folder' });
+        secureStorage.setItem('hero_last_excel_export', Date.now().toString());
+      }
+    } catch (e) {
+      console.error('Error exporting to Excel', e);
+    }
+  };
+
+  useEffect(() => {
+    if (dailyReadings.length >= 90) {
+      const lastExport = secureStorage.getItem('hero_last_excel_export');
+      const now = Date.now();
+      const threeMonthsMs = 90 * 24 * 60 * 60 * 1000;
+      if (!lastExport || (now - parseInt(lastExport)) > threeMonthsMs) {
+        exportLogsToExcel();
+      }
+    }
+  }, [dailyReadings.length]);
+
+  // App Accessibility Scale State
+  const [appScale, setAppScale] = useState<'compact' | 'normal' | 'cozy' | 'large'>(() => {
+    return (secureStorage.getItem('hero_app_scale') as any) || 'normal';
+  });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    switch (appScale) {
+      case 'compact':
+        root.style.fontSize = '14px';
+        break;
+      case 'normal':
+        root.style.fontSize = '16px';
+        break;
+      case 'cozy':
+        root.style.fontSize = '18px';
+        break;
+      case 'large':
+        root.style.fontSize = '20px';
+        break;
+      default:
+        root.style.fontSize = '16px';
+    }
+    secureStorage.setItem('hero_app_scale', appScale);
+  }, [appScale]);
+
+  // Toast Notification state
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+  };
+
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = setTimeout(() => {
+      setToastMessage(null);
+    }, 3800);
+    return () => clearTimeout(timer);
+  }, [toastMessage]);
+
+  // Auto Backup State & Handlers
+  const [autoBackups, setAutoBackups] = useState<AutoBackup[]>([]);
+  const prevReadingsLengthRef = useRef<number>(-1);
+
+  const triggerAutoBackup = (reason: 'new_record' | 'manual' = 'new_record') => {
+    try {
+      const data = getExportData();
+      const jsonString = JSON.stringify(data);
+      
+      const saved = secureStorage.getItem('hero_auto_backups');
+      let currentBackups: AutoBackup[] = [];
+      if (saved) {
+        try {
+          currentBackups = JSON.parse(saved);
+        } catch (e) {
+          console.error('Error parsing auto backups:', e);
+        }
+      }
+      
+      const now = Date.now();
+      const dateStr = new Date(now).toLocaleString(language === 'ar' ? 'ar-EG' : 'en-US', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit'
+      });
+      
+      const newBackup: AutoBackup = {
+        id: now.toString(),
+        timestamp: now,
+        dateStr: reshapeArabic(dateStr),
+        dailyReadingsCount: data.dailyReadings ? data.dailyReadings.length : 0,
+        reason: reason === 'new_record'
+          ? (language === 'ar' ? 'سجل تلقائي (سجل جديد مضاف)' : 'Auto Backup (New record added)')
+          : (language === 'ar' ? 'نسخة احتياطية يدوية خلفية' : 'Manual Background Backup'),
+        data: jsonString
+      };
+      
+      const updatedBackups = [newBackup, ...currentBackups].slice(0, 10);
+      secureStorage.setItem('hero_auto_backups', JSON.stringify(updatedBackups));
+      setAutoBackups(updatedBackups);
+      
+      showToast(
+        language === 'ar'
+          ? '✓ تم إنشاء نسخة احتياطية في الخلفية بنجاح!'
+          : '✓ Background local backup saved successfully!'
+      );
+    } catch (err) {
+      console.error('Failed to trigger auto backup:', err);
+    }
+  };
+
+  const restoreAutoBackup = (backup: AutoBackup) => {
+    const confirmed = window.confirm(
+      language === 'ar'
+        ? 'هل أنت متأكد من رغبتك في استعادة هذه النسخة الاحتياطية؟ سيؤدي هذا إلى استبدال بياناتك الحالية وإعادة تشغيل التطبيق.'
+        : 'Are you sure you want to restore this backup? This will replace your current data and reload the app.'
+    );
+    if (!confirmed) return;
+    
+    try {
+      const data = JSON.parse(backup.data);
+      applyImportData(data);
+    } catch (err) {
+      console.error('Failed to restore auto backup:', err);
+      alert(language === 'ar' ? 'فشل استيراد البيانات الاحتياطية.' : 'Failed to import backup data.');
+    }
+  };
+
+  const deleteAutoBackup = (id: string) => {
+    const saved = secureStorage.getItem('hero_auto_backups');
+    if (!saved) return;
+    try {
+      const currentBackups: AutoBackup[] = JSON.parse(saved);
+      const updatedBackups = currentBackups.filter(b => b.id !== id);
+      secureStorage.setItem('hero_auto_backups', JSON.stringify(updatedBackups));
+      setAutoBackups(updatedBackups);
+      showToast(
+        language === 'ar'
+          ? '✓ تم حذف النسخة الاحتياطية!'
+          : '✓ Backup deleted successfully!'
+      );
+    } catch (err) {
+      console.error('Failed to delete auto backup:', err);
+    }
+  };
+
+  const clearAllAutoBackups = () => {
+    const confirmed = window.confirm(
+      language === 'ar'
+         ? 'هل أنت متأكد من حذف جميع النسخ الاحتياطية التلقائية؟'
+         : 'Are you sure you want to delete all automatic backups?'
+    );
+    if (!confirmed) return;
+    
+    secureStorage.removeItem('hero_auto_backups');
+    setAutoBackups([]);
+    showToast(
+      language === 'ar'
+        ? '✓ تم حذف كافة النسخ الاحتياطية!'
+        : '✓ All backups deleted successfully!'
+    );
+  };
 
   useEffect(() => {
     // Automatic emergency detection disabled as per user request to be manual on check
@@ -226,9 +1022,9 @@ export default function App() {
           if (contact.tel && contact.tel.length > 0) {
             const phone = contact.tel[0];
             setEmergencyPhones(prev => [...prev, phone]);
-            const saved = localStorage.getItem('hero_emergency_phone');
+            const saved = secureStorage.getItem('hero_emergency_phone');
             const phones = saved ? JSON.parse(saved) : [];
-            localStorage.setItem('hero_emergency_phone', JSON.stringify([...phones, phone]));
+            secureStorage.setItem('hero_emergency_phone', JSON.stringify([...phones, phone]));
           }
         }
       } else {
@@ -246,7 +1042,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    scheduleNotifications(degludecTime);
+    secureStorage.setItem('hero_degludec_time', degludecTime);
+    try {
+      scheduleNotifications(degludecTime);
+    } catch (e) {
+      console.warn("Failed to schedule notifications:", e);
+    }
   }, [degludecTime]);
 
   const playAnnoyingSound = () => {
@@ -284,36 +1085,62 @@ export default function App() {
 
   const requestNotificationPermission = async () => {
     try {
-      // Try Capacitor first
-      const { LocalNotifications } = await import('@capacitor/local-notifications');
+      if (Capacitor.getPlatform() === 'web') {
+        // Fallback to Web API
+        if ("Notification" in window) {
+          const permission = await Notification.requestPermission();
+          if (permission === "granted") {
+            setIsNotificationEnabled(true);
+            new Notification(language === 'ar' ? 'تم تفعيل التنبيهات!' : 'Notifications Enabled!', {
+              body: language === 'ar' ? 'سأذكرك دائماً يا بطل!' : 'I will always remind you, Hero!',
+              icon: '/favicon.ico'
+            });
+            return;
+          }
+        }
+        // If we reach here, it means web notifications are denied or unsupported. 
+        // We will just enable "in-app" notifications.
+        setIsNotificationEnabled(true);
+        alert(language === 'ar' ? 'تم تفعيل إشعارات التطبيق الداخلية بنجاح!' : 'In-app notifications enabled successfully!');
+        return;
+      }
+
       const perm = await LocalNotifications.requestPermissions();
       if (perm.display === 'granted') {
         setIsNotificationEnabled(true);
         alert(language === 'ar' ? 'تم تفعيل التنبيهات بنجاح!' : 'Notifications enabled successfully!');
-        return;
-      }
-    } catch (e) {
-      console.log("Capacitor notifications not available, falling back to web");
-    }
-
-    // Fallback to Web API
-    if ("Notification" in window) {
-      const permission = await Notification.requestPermission();
-      if (permission === "granted") {
-        setIsNotificationEnabled(true);
-        new Notification(language === 'ar' ? 'تم تفعيل التنبيهات!' : 'Notifications Enabled!', {
-          body: language === 'ar' ? 'سأذكرك دائماً يا بطل!' : 'I will always remind you, Hero!',
-          icon: '/favicon.ico'
-        });
       } else {
         setIsNotificationEnabled(false);
       }
+    } catch (e) {
+      console.log("Capacitor/Web notifications not available, falling back to in-app", e);
+      setIsNotificationEnabled(true);
+      alert(language === 'ar' ? 'تم تفعيل إشعارات التطبيق الداخلية بنجاح!' : 'In-app notifications enabled successfully!');
     }
   };
 
   const testNotification = async () => {
+    if (!isNotificationEnabled) {
+      alert(language === 'ar' ? 'يرجى تفعيل الإشعارات أولاً' : 'Please enable notifications first');
+      requestNotificationPermission();
+      return;
+    }
+
+    if (Capacitor.getPlatform() === 'web') {
+      if ("Notification" in window && Notification.permission === "granted") {
+        new Notification(language === 'ar' ? 'اختبار الإشعار' : 'Test Notification', {
+          body: language === 'ar' ? 'هذا إشعار تجريبي من بطل السكر!' : 'This is a test notification from Hero Sugar!',
+          icon: '/favicon.ico'
+        });
+      } else {
+        // In-app fallback
+        playAnnoyingSound();
+        alert(language === 'ar' ? 'هذا إشعار تجريبي من بطل السكر! (إشعار داخلي)' : 'This is a test notification from Hero Sugar! (In-app notification)');
+      }
+      return;
+    }
+
     try {
-      const { LocalNotifications } = await import('@capacitor/local-notifications');
       const perm = await LocalNotifications.checkPermissions();
       
       if (perm.display === 'granted') {
@@ -342,14 +1169,15 @@ export default function App() {
       }
     } catch (e) {
       console.error("Capacitor test notification failed", e);
-      // Fallback to Web
+      // Fallback to Web/In-app
       if ("Notification" in window && Notification.permission === "granted") {
         new Notification(language === 'ar' ? 'اختبار الإشعار' : 'Test Notification', {
           body: language === 'ar' ? 'هذا إشعار تجريبي من بطل السكر!' : 'This is a test notification from Hero Sugar!',
           icon: '/favicon.ico'
         });
       } else {
-        alert(language === 'ar' ? 'يرجى تفعيل الإشعارات أولاً' : 'Please enable notifications first');
+        playAnnoyingSound();
+        alert(language === 'ar' ? 'هذا إشعار تجريبي من بطل السكر! (إشعار داخلي)' : 'This is a test notification from Hero Sugar! (In-app notification)');
       }
     }
   };
@@ -395,23 +1223,164 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [language, dailyReadings]);
 
+
+  const [isDriveSyncing, setIsDriveSyncing] = useState(false);
+
+  const getExportData = () => ({
+    userName,
+    userImage,
+    history,
+    icRatio,
+    userFoods,
+    dailyReadings,
+    allergies,
+    emergencyPhones,
+    userAge,
+    userGender,
+    userWeight,
+    maxDailyDose,
+    degludecTime,
+    language,
+    childHealthData: {
+      height: childHeight,
+      heartStatus: childHeartStatus,
+      stomachStatus: childStomachStatus,
+      physicalNotes: childPhysicalNotes
+    }
+  });
+
+  const applyImportData = (data: any) => {
+    if (data.userName) {
+        setUserName(data.userName);
+        secureStorage.setItem('hero_name', data.userName);
+    }
+    if (data.userImage) {
+        setUserImage(data.userImage);
+        secureStorage.setItem('hero_image', data.userImage);
+    }
+    if (data.history) {
+        setHistory(data.history);
+        secureStorage.setItem('hero_history', JSON.stringify(data.history));
+    }
+    if (data.icRatio) {
+        setIcRatio(data.icRatio);
+        secureStorage.setItem('hero_ic', data.icRatio.toString());
+    }
+    if (data.userFoods) {
+        setUserFoods(data.userFoods);
+        secureStorage.setItem('hero_user_foods', JSON.stringify(data.userFoods));
+    }
+    if (data.dailyReadings) {
+        setDailyReadings(data.dailyReadings);
+        secureStorage.setItem('hero_readings', JSON.stringify(data.dailyReadings));
+    }
+    if (data.allergies) {
+        setAllergies(data.allergies);
+        secureStorage.setItem('hero_allergies', data.allergies);
+    }
+    if (data.emergencyPhones) {
+        setEmergencyPhones(data.emergencyPhones);
+        secureStorage.setItem('hero_emergency_phone', JSON.stringify(data.emergencyPhones));
+    }
+    if (data.userAge) {
+        setUserAge(data.userAge);
+        secureStorage.setItem('hero_age', data.userAge.toString());
+    }
+    if (data.userGender) {
+        setUserGender(data.userGender);
+        secureStorage.setItem('hero_gender', data.userGender);
+    }
+    if (data.childHealthData) {
+        const cData = data.childHealthData;
+        if (cData.height) setChildHeight(cData.height);
+        if (cData.heartStatus) setChildHeartStatus(cData.heartStatus);
+        if (cData.stomachStatus) setChildStomachStatus(cData.stomachStatus);
+        if (cData.physicalNotes) setChildPhysicalNotes(cData.physicalNotes);
+        secureStorage.setItem('hero_child_health_check', JSON.stringify(cData));
+    }
+    if (data.userWeight) {
+        setUserWeight(data.userWeight);
+        secureStorage.setItem('hero_weight', data.userWeight.toString());
+    }
+    if (data.maxDailyDose) {
+        setMaxDailyDose(data.maxDailyDose);
+        secureStorage.setItem('hero_max_dose', data.maxDailyDose.toString());
+    }
+    if (data.degludecTime) {
+        setDegludecTime(data.degludecTime);
+        secureStorage.setItem('hero_degludec_time', data.degludecTime);
+    }
+    if (data.language) {
+        setLanguage(data.language);
+        secureStorage.setItem('hero_lang', data.language);
+    }
+    setIsOnboarded(true);
+    secureStorage.setItem('hero_onboarded', 'true');
+    alert(language === 'ar' ? 'تم استيراد البيانات بنجاح! قد تحتاج لإعادة تشغيل التطبيق لتطبيق كافة التغييرات.' : 'Data imported successfully! You may need to restart the app to see all changes.');
+    window.location.reload();
+  };
+
+  const handleDriveBackup = async () => {
+    try {
+      setIsDriveSyncing(true);
+      await backupToDrive(getExportData());
+      showToast(language === 'ar' ? 'تم حفظ النسخة الاحتياطية على جوجل درايف بنجاح! ☁️' : 'Backup saved to Google Drive successfully! ☁️');
+    } catch (e: any) {
+      console.error(e);
+      if (e?.message?.includes('unauthorized-domain') || e?.code === 'auth/unauthorized-domain') {
+        // Smooth local export fallback
+        await handleExportLocal();
+        showToast(
+          language === 'ar'
+            ? '📁 تم تنزيل النسخة الاحتياطية كملف JSON محلياً بنجاح (نظراً لقيود نطاق معاينة فيربيز).'
+            : '📁 Firebase domain notice: Saved local JSON backup file successfully instead!'
+        );
+      } else {
+        showToast((language === 'ar' ? 'فشل الحفظ: ' : 'Backup failed: ') + (e?.message || 'Error'));
+      }
+    } finally {
+      setIsDriveSyncing(false);
+    }
+  };
+
+  const handleDriveRestore = async () => {
+    if (isOnboarded) {
+      const confirmed = window.confirm(
+        language === 'ar' 
+          ? 'هل أنت متأكد من استعادة البيانات؟ سيؤدي ذلك إلى استبدال بياناتك الحالية.' 
+          : 'Are you sure you want to restore data? This will overwrite your current data.'
+      );
+      if (!confirmed) return;
+    }
+
+    try {
+      setIsDriveSyncing(true);
+      const data = await restoreFromDrive();
+      applyImportData(data);
+      showToast(language === 'ar' ? 'تمت استعادة البيانات بنجاح! ☁️' : 'Data restored successfully! ☁️');
+    } catch (e: any) {
+      console.error(e);
+      if (e?.message?.includes('unauthorized-domain') || e?.code === 'auth/unauthorized-domain') {
+        // Smooth local import fallback
+        if (importInputRef.current) {
+          importInputRef.current.click();
+        }
+        showToast(
+          language === 'ar'
+            ? '📁 يرجى اختيار ملف النسخة الاحتياطية JSON من جهازك لاستعادة بياناتك.'
+            : '📁 Please select your local JSON backup file to restore.'
+        );
+      } else {
+        showToast((language === 'ar' ? 'فشل الاسترجاع: ' : 'Restore failed: ') + (e?.message || 'Error'));
+      }
+    } finally {
+      setIsDriveSyncing(false);
+    }
+  };
+
   const handleExportLocal = async () => {
-    const data = {
-      userName,
-      userImage,
-      history,
-      icRatio,
-      userFoods,
-      dailyReadings,
-      allergies,
-      emergencyPhones,
-      userAge,
-      userWeight,
-      maxDailyDose,
-      degludecTime,
-      language
-    };
-    const fileName = `hero_sugar_backup_${new Date().toISOString().split('T')[0]}.json`;
+    const data = getExportData();
+    const fileName = `hero_sugar_backup_${getLocalYMD()}.json`;
     const jsonString = JSON.stringify(data, null, 2);
 
     if (Capacitor.isNativePlatform()) {
@@ -451,61 +1420,7 @@ export default function App() {
     reader.onload = (event) => {
       try {
         const data = JSON.parse(event.target?.result as string);
-        if (data.userName) {
-            setUserName(data.userName);
-            localStorage.setItem('hero_name', data.userName);
-        }
-        if (data.userImage) {
-            setUserImage(data.userImage);
-            localStorage.setItem('hero_image', data.userImage);
-        }
-        if (data.history) {
-            setHistory(data.history);
-            localStorage.setItem('hero_history', JSON.stringify(data.history));
-        }
-        if (data.icRatio) {
-            setIcRatio(data.icRatio);
-            localStorage.setItem('hero_ic', data.icRatio.toString());
-        }
-        if (data.userFoods) {
-            setUserFoods(data.userFoods);
-            localStorage.setItem('hero_user_foods', JSON.stringify(data.userFoods));
-        }
-        if (data.dailyReadings) {
-            setDailyReadings(data.dailyReadings);
-            localStorage.setItem('hero_readings', JSON.stringify(data.dailyReadings));
-        }
-        if (data.allergies) {
-            setAllergies(data.allergies);
-            localStorage.setItem('hero_allergies', data.allergies);
-        }
-        if (data.emergencyPhones) {
-            setEmergencyPhones(data.emergencyPhones);
-            localStorage.setItem('hero_emergency_phone', JSON.stringify(data.emergencyPhones));
-        }
-        if (data.userAge) {
-            setUserAge(data.userAge);
-            localStorage.setItem('hero_age', data.userAge.toString());
-        }
-        if (data.userWeight) {
-            setUserWeight(data.userWeight);
-            localStorage.setItem('hero_weight', data.userWeight.toString());
-        }
-        if (data.maxDailyDose) {
-            setMaxDailyDose(data.maxDailyDose);
-            localStorage.setItem('hero_max_dose', data.maxDailyDose.toString());
-        }
-        if (data.degludecTime) {
-            setDegludecTime(data.degludecTime);
-            localStorage.setItem('hero_degludec_time', data.degludecTime);
-        }
-        if (data.language) {
-            setLanguage(data.language);
-            localStorage.setItem('hero_lang', data.language);
-        }
-        
-        alert(language === 'ar' ? 'تم استيراد البيانات بنجاح! قد تحتاج لإعادة تشغيل التطبيق لتطبيق كافة التغييرات.' : 'Data imported successfully! You may need to restart the app to see all changes.');
-        window.location.reload();
+        applyImportData(data);
       } catch (e) {
         console.error('Import error:', e);
         alert(language === 'ar' ? 'ملف غير صالح' : 'Invalid file');
@@ -519,36 +1434,32 @@ export default function App() {
   const handleMgDlCheck = () => {
     if (typeof mgDl !== 'number') return;
     
-    // New Glucose Logic
-    // Severe Low: <= 50 -> SOS
-    // Low: 51 - 70 -> SOS
-    // Mid Low: 71 - 90
-    // Good: 91 - 140
-    // Mid High: 141 - 230
-    // High: >= 231 -> SOS
+    // User Rules:
+    // sever low < 60 | low 61 : 90
+    // Ideal ratio 91 : 140 | good 160 : 180 (assume 141-159 is also good or ideal, will just use <=180 as good)
+    // mid high 181 : 230 | sever high > 230
+    
+    // Emergency: sever low or sever high
 
-    const isSOS = mgDl <= 70 || mgDl >= 231;
+    const isSOS = mgDl < 60 || mgDl > 230;
 
     if (isSOS) {
       setIsEmergency(true);
-      if (mgDl <= 50) {
-        setAdvice(`${t.severeLow} ${language === 'ar' ? 'تم تفعيل وضع الطوارئ.' : 'Emergency mode activated.'}`);
-      } else if (mgDl <= 70) {
-        setAdvice(`${t.low}! ${language === 'ar' ? 'تم تفعيل وضع الطوارئ.' : 'Emergency mode activated.'}`);
+      if (mgDl < 60) {
+        setAdvice(language === 'ar' ? 'حالة انخفاض في سكر الدم، قد يحدث هبوط أو إغماء.' : 'A state of low blood sugar a drop in levels or fainting may occur.');
       } else {
-        const insulin = (mgDl - 160) / icRatio;
-        setAdvice(`${t.high}! ${language === 'ar' 
-          ? `تم تفعيل وضع الطوارئ. تحتاج إلى جرعة تصحيحية: ${insulin.toFixed(1)} وحدة.` 
-          : `Emergency mode activated. You need a corrective dose: ${insulin.toFixed(1)} units.`}`);
+        setAdvice(language === 'ar' ? 'حالة ارتفاع نسبة السكر في الدم، من المحتمل حدوث إغماء.' : 'A state of high blood sugar fainting is possible.');
       }
     } else {
       setIsEmergency(false);
       if (mgDl <= 90) {
-        setAdvice(`${t.midLow}. ${language === 'ar' ? 'انتبه لمستوى السكر.' : 'Watch your glucose level.'}`);
+        setAdvice(language === 'ar' ? 'تناول قطعة حلوى أو شيء يرفع مستوى السكر في الدم قليلاً.' : 'Have a sweet treat or something that slightly raises blood sugar levels.');
       } else if (mgDl <= 140) {
-        setAdvice(`${t.good}! ${language === 'ar' ? 'استمر هكذا يا بطل.' : 'Keep it up, Hero.'}`);
+        setAdvice(language === 'ar' ? 'نسبة مثالية. استمر هكذا!' : 'Ideal ratio. Keep it up!');
+      } else if (mgDl <= 180) {
+        setAdvice(language === 'ar' ? 'جيد.' : 'Good.');
       } else if (mgDl <= 230) {
-        setAdvice(`${t.midHigh}. ${language === 'ar' ? 'يفضل النشاط البدني.' : 'Physical activity is recommended.'}`);
+        setAdvice(language === 'ar' ? 'تناول شيئاً يرفع سكر الدم الآن وخذ الأنسولين.' : 'Consume something that raises your blood sugar now, and take the insulin.');
       }
     }
 
@@ -559,7 +1470,7 @@ export default function App() {
   const addReadingToLog = (mealKey: keyof DailyReading) => {
     if (typeof mgDl !== 'number') return;
     
-    const today = new Date().toISOString().split('T')[0];
+    const today = getLocalYMD();
     const existingIndex = dailyReadings.findIndex(r => r.date === today);
     
     let updatedReadings = [...dailyReadings];
@@ -588,43 +1499,138 @@ export default function App() {
     }
     
     setDailyReadings(updatedReadings);
+    setLogDateFilter(today);
     setShowMealSelection(false);
   };
 
+  const addCustomReadingToLog = () => {
+    if (typeof mgDl !== 'number' || !customTimeVal) return;
+    
+    const today = getLocalYMD();
+    const existingIndex = dailyReadings.findIndex(r => r.date === today);
+    
+    let updatedReadings = [...dailyReadings];
+    
+    const newExtra: ExtraReading = {
+      id: Math.random().toString(36).substr(2, 9),
+      time: customTimeVal,
+      label: customLabelVal || (language === 'ar' ? 'إضافي' : 'Extra'),
+      mgdl: mgDl.toString()
+    };
+
+    if (existingIndex >= 0) {
+      updatedReadings[existingIndex] = {
+        ...updatedReadings[existingIndex],
+        extraReadings: [...(updatedReadings[existingIndex].extraReadings || []), newExtra]
+      };
+    } else {
+      const newReading: DailyReading = {
+        id: Math.random().toString(36).substr(2, 9),
+        date: today,
+        beforeBreakfast: '',
+        afterBreakfast2h: '',
+        beforeLunch: '',
+        afterLunch2h: '',
+        beforeDinner: '',
+        afterDinner2h: '',
+        beforeBed: '',
+        duringSleep: '',
+        notes: '',
+        extraReadings: [newExtra]
+      };
+      updatedReadings = [newReading, ...updatedReadings];
+    }
+    
+    setDailyReadings(updatedReadings);
+    setLogDateFilter(today);
+    setShowCustomTimeInput(false);
+    setShowMealSelection(false);
+    setCustomTimeVal('');
+    setCustomLabelVal('');
+  };
+
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const pdfInputRef = useRef<HTMLInputElement>(null);
+
   const t = translations[language];
-  const isRtl = language === 'ar' || language === 'ur' || language === 'fa';
+  const isRtl = language === 'ar';
 
   // Load Data
   useEffect(() => {
-    const savedName = localStorage.getItem('hero_name');
-    const savedImage = localStorage.getItem('hero_image');
-    const savedHistory = localStorage.getItem('hero_history');
-    const savedIc = localStorage.getItem('hero_ic');
-    const savedLang = localStorage.getItem('hero_lang') as LanguageCode;
-    const savedUserFoods = localStorage.getItem('hero_user_foods');
-    const savedReadings = localStorage.getItem('hero_readings');
+    // Request permissions on native platform startup
+    if (Capacitor.isNativePlatform()) {
+      requestAllAppPermissions();
+      setupSosNotificationChannel();
+    }
+
+    const loadAndroidLogFiles = async () => {
+      const androidDataLogs = await loadReadingsFromAndroidDataFolder();
+      if (androidDataLogs && androidDataLogs.length > 0) {
+        setDailyReadings(androidDataLogs);
+      } else {
+        const savedReadings = secureStorage.getJson('hero_readings', null);
+        if (savedReadings && Array.isArray(savedReadings)) setDailyReadings(savedReadings);
+      }
+    };
+    loadAndroidLogFiles();
+
+    const savedName = secureStorage.getItem('hero_name');
+    const savedImage = secureStorage.getItem('hero_image');
+    const savedHistory = secureStorage.getJson('hero_history', null);
+    const savedIc = secureStorage.getItem('hero_ic');
+    const savedLang = secureStorage.getItem('hero_lang') as LanguageCode;
+    const savedUserFoods = secureStorage.getJson('hero_user_foods', null);
+    const savedAutoBackups = secureStorage.getJson('hero_auto_backups', null);
 
     if (savedName) {
       setUserName(savedName);
       setIsOnboarded(true);
     }
     if (savedImage) setUserImage(savedImage);
-    if (savedHistory) setHistory(JSON.parse(savedHistory));
+    if (savedHistory && Array.isArray(savedHistory)) setHistory(savedHistory);
     if (savedIc) setIcRatio(Number(savedIc));
     if (savedLang) setLanguage(savedLang);
-    if (savedUserFoods) setUserFoods(JSON.parse(savedUserFoods));
-    if (savedReadings) setDailyReadings(JSON.parse(savedReadings));
+    if (savedUserFoods && Array.isArray(savedUserFoods)) {
+      setUserFoods(savedUserFoods.filter(f => f && f.name && f.name.trim() !== ''));
+    }
+    if (savedAutoBackups && Array.isArray(savedAutoBackups)) setAutoBackups(savedAutoBackups);
   }, []);
 
   // Save State
   useEffect(() => {
-    localStorage.setItem('hero_ic', icRatio.toString());
-    localStorage.setItem('hero_lang', language);
-    localStorage.setItem('hero_user_foods', JSON.stringify(userFoods));
-    localStorage.setItem('hero_readings', JSON.stringify(dailyReadings));
+    secureStorage.setItem('hero_ic', icRatio.toString());
+    secureStorage.setItem('hero_ic_ratio', icRatio.toString());
+    secureStorage.setItem('hero_lang', language);
+    secureStorage.setItem('hero_user_foods', userFoods);
+    secureStorage.setItem('hero_readings', dailyReadings);
+
+    // Save glucose readings directly into Android private data folder
+    saveReadingsToAndroidDataFolder(dailyReadings);
   }, [icRatio, language, userFoods, dailyReadings]);
+
+  // Automatic Background Backup Trigger when daily readings length increases
+  useEffect(() => {
+    if (prevReadingsLengthRef.current === -1) {
+      // First render / initial load. Determine initial size.
+      if (dailyReadings && dailyReadings.length > 0) {
+        prevReadingsLengthRef.current = dailyReadings.length;
+      } else {
+        const stored = secureStorage.getJson('hero_readings', []);
+        if (Array.isArray(stored)) {
+          prevReadingsLengthRef.current = stored.length;
+        } else {
+          prevReadingsLengthRef.current = 0;
+        }
+      }
+      return;
+    }
+
+    if (dailyReadings && dailyReadings.length > prevReadingsLengthRef.current) {
+      // Trigger background backup
+      triggerAutoBackup('new_record');
+    }
+    
+    prevReadingsLengthRef.current = dailyReadings.length;
+  }, [dailyReadings]);
 
   // Translate meal items and history when language changes
   useEffect(() => {
@@ -632,7 +1638,7 @@ export default function App() {
       // Translate current meal items
       if (currentMealItems.length > 0) {
         const names = currentMealItems.map(item => item.name);
-        const translatedNames = await import('./services/geminiService').then(m => m.translateFoodNames(names, languages[language].name));
+        const translatedNames = await translateFoodNames(names, languages[language].name);
         setCurrentMealItems(prev => prev.map((item, i) => ({ ...item, name: translatedNames[i] })));
       }
 
@@ -640,7 +1646,7 @@ export default function App() {
       if (history.length > 0) {
         const allHistoryNames = history.flatMap(entry => entry.items.map(item => item.name));
         if (allHistoryNames.length > 0) {
-          const translatedHistoryNames = await import('./services/geminiService').then(m => m.translateFoodNames(allHistoryNames, languages[language].name));
+          const translatedHistoryNames = await translateFoodNames(allHistoryNames, languages[language].name);
           let nameIdx = 0;
           setHistory(prev => prev.map(entry => ({
             ...entry,
@@ -654,19 +1660,27 @@ export default function App() {
 
   const [showResetModal, setShowResetModal] = useState(false);
 
-  const handleResetApp = () => {
-    localStorage.clear();
+  const handleResetApp = async () => {
+    secureStorage.clear();
     window.location.reload();
   };
+
+  const currentMealIc = useMemo(() => {
+    if (meal === 'breakfast') return breakfastIc;
+    if (meal === 'lunch') return lunchIc;
+    if (meal === 'dinner') return dinnerIc;
+    if (meal === 'snack') return snackIc;
+    return 10;
+  }, [meal, breakfastIc, lunchIc, dinnerIc, snackIc]);
 
   /**
    * CORE CALCULATION LOGIC
    * totalCarbs: Weighted sum of all meal items.
-   * insulinDose: totalCarbs divided by the user's I:C (Insulin to Carb) ratio.
+   * insulinDose: totalCarbs divided by the active meal's specific I:C ratio.
    * Standard medical formula for bolus calculation.
    */
   const totalCarbs = Number(currentMealItems.reduce((acc, item) => acc + (item.carbsPer100g * item.weight) / 100, 0).toFixed(1));
-  const insulinDose = Number((totalCarbs / icRatio).toFixed(1));
+  const insulinDose = Number((totalCarbs / (currentMealIc || 10)).toFixed(1));
 
   /**
    * DATA HYDRATION (PERSISTENCE)
@@ -674,18 +1688,21 @@ export default function App() {
    * This ensures the PWA feel where data persists across sessions.
    */
   useEffect(() => {
-    const savedName = localStorage.getItem('hero_name');
-    const savedImage = localStorage.getItem('hero_image');
-    const savedAge = localStorage.getItem('hero_age');
-    const savedWeight = localStorage.getItem('hero_weight');
-    const savedMaxDose = localStorage.getItem('hero_max_dose');
-    const savedPhone = localStorage.getItem('hero_emergency_phone');
-    const savedAllergies = localStorage.getItem('hero_allergies');
-    const savedIc = localStorage.getItem('hero_ic_ratio');
+    const savedName = secureStorage.getItem('hero_name');
+    const savedImage = secureStorage.getItem('hero_image');
+    const savedAge = secureStorage.getItem('hero_age');
+    const savedGender = secureStorage.getItem('hero_gender');
+    const savedWeight = secureStorage.getItem('hero_weight');
+    const savedMaxDose = secureStorage.getItem('hero_max_dose');
+    const savedPhone = secureStorage.getItem('hero_emergency_phone');
+    const savedAllergies = secureStorage.getItem('hero_allergies');
+    const savedIc = secureStorage.getItem('hero_ic_ratio');
+    const savedChildCheck = secureStorage.getItem('hero_child_health_check');
 
     if (savedName) setUserName(savedName);
     if (savedImage) setUserImage(savedImage);
     if (savedAge) setUserAge(Number(savedAge));
+    if (savedGender === 'male' || savedGender === 'female') setUserGender(savedGender);
     if (savedWeight) setUserWeight(Number(savedWeight));
     if (savedMaxDose) setMaxDailyDose(Number(savedMaxDose));
     if (savedPhone) {
@@ -698,30 +1715,82 @@ export default function App() {
     }
     if (savedAllergies) setAllergies(savedAllergies);
     if (savedIc) setIcRatio(Number(savedIc));
+    if (savedChildCheck) {
+      try {
+        const parsed = JSON.parse(savedChildCheck);
+        if (parsed.height) setChildHeight(parsed.height);
+        if (parsed.heartStatus) setChildHeartStatus(parsed.heartStatus);
+        if (parsed.stomachStatus) setChildStomachStatus(parsed.stomachStatus);
+        if (parsed.physicalNotes) setChildPhysicalNotes(parsed.physicalNotes);
+      } catch (e) {
+        console.error('Error parsing child health check:', e);
+      }
+    }
     
     if (savedName && savedAge) setIsOnboarded(true);
   }, []);
 
   useEffect(() => {
     // Calculate total insulin today
-    const today = new Date().toISOString().split('T')[0];
+    const today = getLocalYMD();
     const todayInsulin = history
-      .filter(entry => entry.date.startsWith(today))
+      .filter(entry => {
+        if (entry.date.includes('T')) return getLocalYMD(new Date(entry.date)) === today;
+        return entry.date.startsWith(today) || entry.date.includes(today.split('-').reverse().join('/'));
+      })
       .reduce((acc, entry) => acc + entry.insulin, 0);
     setTotalInsulinToday(todayInsulin);
   }, [history]);
 
+  const todayDateStr = getLocalYMD();
+  const totalCarbsToday = React.useMemo(() => {
+    return history
+      .filter(entry => {
+        if (entry.date.includes('T')) return getLocalYMD(new Date(entry.date)) === todayDateStr;
+        return entry.date.startsWith(todayDateStr) || entry.date.includes(todayDateStr.split('-').reverse().join('/'));
+      })
+      .reduce((acc, entry) => acc + (Number(entry.carbs) || 0), 0);
+  }, [history, todayDateStr]);
+
+  const saveChildHealthData = () => {
+    const data = {
+      height: childHeight,
+      heartStatus: childHeartStatus,
+      stomachStatus: childStomachStatus,
+      physicalNotes: childPhysicalNotes,
+      updatedAt: new Date().toISOString()
+    };
+    secureStorage.setItem('hero_child_health_check', JSON.stringify(data));
+    setToastMessage(
+      language === 'ar'
+        ? 'تم حفظ نتائج فحوصات صحة ونمو الطفل بنجاح!'
+        : 'Child health assessment saved successfully!'
+    );
+    setShowChildHealthModal(false);
+  };
+
   const handleOnboarding = () => {
     if (userName.trim() && userAge !== '') {
-      localStorage.setItem('hero_name', userName);
-      localStorage.setItem('hero_age', userAge.toString());
-      if (userWeight !== '') localStorage.setItem('hero_weight', userWeight.toString());
-      if (userImage) localStorage.setItem('hero_image', userImage);
-      if (maxDailyDose !== '') localStorage.setItem('hero_max_dose', maxDailyDose.toString());
-      if (emergencyPhones.length > 0) localStorage.setItem('hero_emergency_phone', JSON.stringify(emergencyPhones));
-      if (allergies) localStorage.setItem('hero_allergies', allergies);
+      secureStorage.setItem('hero_name', userName);
+      secureStorage.setItem('hero_age', userAge.toString());
+      secureStorage.setItem('hero_gender', userGender);
+      if (userWeight !== '') secureStorage.setItem('hero_weight', userWeight.toString());
+      if (userImage) secureStorage.setItem('hero_image', userImage);
+      if (maxDailyDose !== '') secureStorage.setItem('hero_max_dose', maxDailyDose.toString());
+      if (emergencyPhones.length > 0) secureStorage.setItem('hero_emergency_phone', JSON.stringify(emergencyPhones));
+      if (allergies) secureStorage.setItem('hero_allergies', allergies);
       
       setIsOnboarded(true);
+      secureStorage.setItem('hero_onboarded', 'true');
+
+      if (Number(userAge) < 15) {
+        setToastMessage(
+          language === 'ar'
+            ? 'تنبيه: تم تفعيل سجل الفحوصات الدورية الموصى بها للأطفال (تحت 15 سنة) لمتابعة القامة والوزن والقلب والمعدة.'
+            : 'Notice: Enabled recommended pediatric health log (under 15) to track height, weight, heart, and stomach.'
+        );
+        setShowChildHealthModal(true);
+      }
     }
   };
 
@@ -729,14 +1798,43 @@ export default function App() {
     const file = e.target.files?.[0];
     if (file) {
       const reader = new FileReader();
-      reader.onloadend = () => {
-        setUserImage(reader.result as string);
+      reader.onload = (event) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          const maxDim = 256;
+          let width = img.width;
+          let height = img.height;
+          if (width > height) {
+            if (width > maxDim) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            }
+          } else {
+            if (height > maxDim) {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, width, height);
+            const compressedBase64 = canvas.toDataURL('image/jpeg', 0.75);
+            setUserImage(compressedBase64);
+          } else {
+            setUserImage(event.target?.result as string);
+          }
+        };
+        img.src = event.target?.result as string;
       };
       reader.readAsDataURL(file);
     }
   };
 
   const addFoodToMeal = (name: string, carbsPer100g: number, unit: string = "100g", weight: number = 100) => {
+    if (!name || !name.trim()) return;
     const newItem: MealItem = {
       id: Date.now().toString(),
       name,
@@ -764,21 +1862,157 @@ export default function App() {
   };
 
   const addFoodToUserDb = (name: string, carbs: number, unit: string = "100g") => {
+    if (!name || !name.trim()) return;
     const exists = [...foodDatabase, ...userFoods].some(
       f => f.name.toLowerCase() === name.toLowerCase()
     );
     if (!exists) {
-      setUserFoods(prev => [...prev, { name, carbs, unit }]);
+      setUserFoods(prev => {
+        const updated = [...prev, { name, carbs, unit }];
+        secureStorage.setItem('hero_user_foods', JSON.stringify(updated));
+        return updated;
+      });
+    }
+
+    // Save to dynamic user offline foods list for offline search integration
+    try {
+      const list = secureStorage.getJson("hero_user_offline_foods", []);
+      const offlineExists = Array.isArray(list) && list.some((item: any) => 
+        (item.nameAr && item.nameAr.toLowerCase() === name.toLowerCase()) || 
+        (item.nameEn && item.nameEn.toLowerCase() === name.toLowerCase())
+      );
+      if (!offlineExists) {
+        const updatedList = Array.isArray(list) ? [...list] : [];
+        updatedList.push({
+          nameAr: name,
+          nameEn: name,
+          carbs: carbs,
+          unit: unit
+        });
+        secureStorage.setItem("hero_user_offline_foods", updatedList);
+      }
+    } catch (e) {
+      console.warn("Error saving to offline food db:", e);
+    }
+
+    // Sync to Python Backend API
+    try {
+      const payload = {
+        name_en: language === 'en' ? name : "",
+        name_ar: language === 'ar' ? name : "",
+        carbs: carbs,
+        category_en: "User Added",
+        category_ar: "مضاف من المستخدم",
+        serving_description: unit
+      };
+
+      fetch(`/api/py/foods`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(payload)
+      })
+      .then(r => {
+        if (!r.ok) throw new Error("Proxy error");
+        return r.json();
+      })
+      .then(data => console.log("Synced to Python API:", data))
+      .catch(async () => {
+        const defaultPyUrl = "https://elixir-kite-unrest.ngrok-free.dev";
+        const defaultPyKey = "food_ai_3a5b84fc79b54ae4946f227ccc506d72";
+        const rawPyUrl = (typeof process !== "undefined" && process.env && process.env.PY_API_URL)
+          || (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.VITE_PY_API_URL)
+          || defaultPyUrl;
+        const pyUrl = rawPyUrl.startsWith("http") ? rawPyUrl : `https://${rawPyUrl}`;
+        const apiKey = (typeof process !== "undefined" && process.env && process.env.PY_API_KEY)
+          || (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.VITE_PY_API_KEY)
+          || defaultPyKey;
+        const directUrl = `${pyUrl}/api/foods`;
+
+        fetch(directUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-API-KEY': apiKey,
+            'ngrok-skip-browser-warning': 'true'
+          },
+          body: JSON.stringify(payload)
+        }).then(r => r.json()).then(data => console.log("Directly synced to Python API:", data)).catch(() => {});
+      });
+    } catch(e) {
+      console.warn("Error setting up python api sync", e);
     }
   };
 
+  // Rate limiting for AI search (1 request per 20 seconds)
+  const lastAiSearchTimeRef = useRef<number>(0);
+  const [aiCooldown, setAiCooldown] = useState<number>(0);
+
+  useEffect(() => {
+    if (aiCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setAiCooldown((prev) => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [aiCooldown]);
+
+  const checkAiRateLimit = (): boolean => {
+    const now = Date.now();
+    const timeSinceLast = now - lastAiSearchTimeRef.current;
+    const RATE_LIMIT_MS = 20000; // 20 seconds
+
+    if (lastAiSearchTimeRef.current > 0 && timeSinceLast < RATE_LIMIT_MS) {
+      const remainingSeconds = Math.ceil((RATE_LIMIT_MS - timeSinceLast) / 1000);
+      setAiCooldown(remainingSeconds);
+      showToast(
+        language === 'ar'
+          ? `⏳ يرجى الانتظار ${remainingSeconds} ثانية قبل البحث مجدداً بالذكاء الاصطناعي (طلب واحد كل 20 ثانية)`
+          : `⏳ Please wait ${remainingSeconds}s before making another AI search request (1 request / 20s)`
+      );
+      return false;
+    }
+
+    lastAiSearchTimeRef.current = now;
+    setAiCooldown(20);
+    return true;
+  };
+
+  /**
+   * AI SEARCH HANDLER (GEMINI-BASED)
+   * This function interacts with Gemini model first to estimate nutrition using LLM insights.
+   * 
+   * FALLBACK RULE: If Gemini estimation returns null, throws an error, or if there is no active internet connection,
+   * we automatically query the local `offlineFoodDatabase` (loaded from `offline-db-food.ts`) as fallback.
+   * 
+   * @param query - Optional custom search string (defaults to state search query).
+   */
   const handleAiSearch = async (query?: string) => {
     const searchStr = typeof query === 'string' ? query : searchQuery;
     if (!searchStr.trim()) return;
+
+    if (!checkAiRateLimit()) return;
+
     setIsAiLoading(true);
-    const result = await import('./services/geminiService').then(m => m.estimateCarbs(searchStr));
+    let result = null;
+
+    try {
+      result = await estimateCarbs(searchStr);
+    } catch (e) {
+      console.warn("Gemini AI Search failed or offline, falling back to local database...", e);
+    }
+    
+    if (!isMounted.current) return;
     setIsAiLoading(false);
-    if (result) {
+
+    if (result && result.foodName && result.foodName.trim() && typeof result.carbs === 'number' && !isNaN(result.carbs)) {
+      // Success path - AI calculated carbs correctly. Populate inputs or add directly.
       if (showCustomForm) {
         setCustomName(result.foodName);
         setCustomCarbs(result.carbs);
@@ -787,61 +2021,143 @@ export default function App() {
         addFoodToMeal(result.foodName, result.carbs, result.unit);
       }
     } else {
-      alert(language === 'ar' ? "عذراً، لم أستطع تقدير الكربوهيدرات. حاول مرة أخرى." : "Sorry, couldn't estimate carbs. Try again.");
+      // FALLBACK PATH: Retrieve the local offline database matching result(s).
+      const bestMatch = await fallbackLocalSearch(searchStr);
+      if (bestMatch && bestMatch.name && bestMatch.name.trim()) {
+        addFoodToUserDb(bestMatch.name, bestMatch.carbs, bestMatch.unit);
+        if (showCustomForm) {
+          setCustomName(bestMatch.name);
+          setCustomCarbs(bestMatch.carbs);
+        } else {
+          addFoodToMeal(bestMatch.name, bestMatch.carbs, bestMatch.unit);
+        }
+        alert(
+          language === 'ar'
+            ? `فشل الاتصال بالإنترنت/الذكاء الاصطناعي.\nتم العثور على طعام مطابق في قاعدة البيانات الملحقة: "${bestMatch.name}" (${bestMatch.carbs} جم كارب) وتمت إضافته!`
+            : `AI/Network search is unavailable.\nFound offline match in backup database: "${bestMatch.name}" (${bestMatch.carbs}g carbs) and added it!`
+        );
+      } else {
+        alert(language === 'ar' ? "عذراً، لم أستطع تقدير الكربوهيدرات لهذا الصنف. حاول مرة أخرى." : "Sorry, couldn't estimate carbs. Please try again.");
+      }
     }
+  };
+
+  const fallbackLocalSearch = async (query: string) => {
+    const q = query.toLowerCase().trim();
+    // 1. Search local memory databases (foodDatabase + userFoods)
+    const localMatch = [...foodDatabase, ...userFoods].find(f => f.name.toLowerCase().includes(q));
+    if (localMatch) {
+      return {
+        name: localMatch.name,
+        carbs: localMatch.carbs,
+        unit: localMatch.unit
+      };
+    }
+    // 2. Search offline db file
+    const { searchOfflineDb } = await import('./offline-db-food');
+    const offlineMatches = searchOfflineDb(query);
+    if (offlineMatches.length > 0) {
+      const best = offlineMatches[0];
+      return {
+        name: language === 'ar' ? best.nameAr : best.nameEn,
+        carbs: best.carbs,
+        unit: language === 'ar' ? best.unit : '100g'
+      };
+    }
+    return null;
   };
 
   /**
-   * AI POWERED SEARCH & ANALYSIS
-   * handleSerperSearch: Searches the web via Serper API, then passes results to Gemini for carb estimation.
-   * handlePdfUpload: Extracts food data from PDFs using Gemini's multi-modal capabilities.
+   * SUPER UNIFIED BRAIN SELECTION & FALLBACK SYSTEM
+   * Connects all AI APIs into a single high-priority client-side & server-side flow.
+   * Priority: MongoDB Atlas Backend / Server -> Pure Client-side Cascade (Registered DB -> Gemini Direct -> Offline DB)
    */
-  const handleSerperSearch = async () => {
-    if (!searchQuery.trim()) return;
-    setIsSerperLoading(true);
-    
+  const handleUnifiedSearch = async (query?: string) => {
+    const searchStr = (typeof query === 'string' ? query : searchQuery).trim();
+    if (!searchStr) return;
+
+    if (!checkAiRateLimit()) return;
+
+    setIsUnifiedLoading(true);
+    setUnifiedStatusMessage(null);
+
     try {
-      const searchResults = await searchFood(searchQuery, language);
-      if (searchResults.length > 0) {
-        const result = await estimateCarbsWithSearch(searchQuery, searchResults, languages[language].name);
-        if (result) {
-          if (showCustomForm) {
-            setCustomName(result.foodName);
-            setCustomCarbs(result.carbs);
-          } else {
-            addFoodToUserDb(result.foodName, result.carbs, result.unit);
-            addFoodToMeal(result.foodName, result.carbs, result.unit);
-          }
-        } else {
-          alert(language === 'ar' ? "عذراً، لم أستطع تقدير الكربوهيدرات من نتائج البحث." : "Sorry, couldn't estimate carbs from search results.");
-        }
-      } else {
-        alert(language === 'ar' ? "لم يتم العثور على نتائج بحث." : "No search results found.");
+      const { unifiedAiSearch } = await import('./services/unifiedAiService');
+      const response = await unifiedAiSearch(searchStr, language);
+
+      if (!response.result || !response.result.foodName || !response.result.foodName.trim() || typeof response.result.carbs !== 'number' || isNaN(response.result.carbs)) {
+        throw new Error("Invalid AI response data");
       }
-    } catch (error) {
-      console.error("Serper Search Error:", error);
+
+      if (response.bulkMatches && response.bulkMatches.length > 0) {
+        response.bulkMatches.forEach((m: any) => {
+          const mappedName = language === 'ar' ? m.nameAr : m.nameEn;
+          addFoodToUserDb(mappedName, m.carbs, language === 'ar' ? m.unit : '100g');
+        });
+      }
+
+      if (!response.isServer) {
+        addFoodToUserDb(response.result.foodName, response.result.carbs, response.result.unit);
+      }
+
+      if (showCustomForm) {
+        setCustomName(response.result.foodName);
+        setCustomCarbs(response.result.carbs);
+      } else {
+        addFoodToMeal(response.result.foodName, response.result.carbs, response.result.unit);
+      }
+
+      setUnifiedStatusMessage({
+        system: response.system,
+        source: response.source
+      });
+
+      const arabicOriginText: Record<string, string> = {
+        "database": "قاعدة بيانات السحابية (MongoDB - تواصل مباشر)",
+        "gemini-direct": "نموذج الذكاء الاصطناعي المباشر (Gemini Brain)",
+        "offline-db": "قاعدة البيانات الاحتياطية المحلية",
+        "semantic-ai": "بحث دلالي ذكي مدعوم بالذكاء الاصطناعي (Gemini)",
+        "py-api": "المحرك الذكي المخصص (Python AI API)"
+      };
+      
+      const translatedSource = arabicOriginText[response.source] || response.system;
+
+      showToast(
+        language === 'ar'
+          ? `تم بنجاح تحديث البيانات عبر: ${translatedSource}`
+          : `Metrics successfully compiled via: ${response.system}`
+      );
+    } catch (globalError) {
+      console.error("Global unified search cascade block error:", globalError);
+      
+      // FALLBACK PATH: Query the local foodDatabase & offline database file if Unified Search fails
+      try {
+        const bestMatch = await fallbackLocalSearch(searchStr);
+        if (bestMatch && bestMatch.name && bestMatch.name.trim()) {
+          addFoodToUserDb(bestMatch.name, bestMatch.carbs, bestMatch.unit);
+          if (showCustomForm) {
+            setCustomName(bestMatch.name);
+            setCustomCarbs(bestMatch.carbs);
+          } else {
+            addFoodToMeal(bestMatch.name, bestMatch.carbs, bestMatch.unit);
+          }
+          alert(
+            language === 'ar'
+              ? `فشل الاتصال بالإنترنت/الذكاء الاصطناعي.\nتم العثور على طعام مطابق في قاعدة البيانات الملحقة: "${bestMatch.name}" (${bestMatch.carbs} جم كارب) وتمت إضافته!`
+              : `AI/Network search is unavailable.\nFound offline match in backup database: "${bestMatch.name}" (${bestMatch.carbs}g carbs) and added it!`
+          );
+        } else {
+          alert(language === 'ar' ? "لم يتم العثور على نتائج أو حدث خطأ." : "No results found or an error occurred.");
+        }
+      } catch (fallbackError) {
+        alert(language === 'ar' ? "لم يتم العثور على نتائج أو حدث خطأ." : "No results found or an error occurred.");
+      }
     } finally {
-      setIsSerperLoading(false);
+      setIsUnifiedLoading(false);
     }
   };
 
-  const handlePdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      setIsPdfLoading(true);
-      const reader = new FileReader();
-      reader.onloadend = async () => {
-        const base64 = (reader.result as string).split(',')[1];
-        const foods = await import('./services/geminiService').then(m => m.analyzeFoodPdf(base64));
-        foods.forEach(f => {
-          addFoodToUserDb(f.name, f.carbsPer100g);
-          addFoodToMeal(f.name, f.carbsPer100g);
-        });
-        setIsPdfLoading(false);
-      };
-      reader.readAsDataURL(file);
-    }
-  };
+
 
   const saveToHistory = () => {
     if (totalCarbs === 0) return;
@@ -860,24 +2176,38 @@ export default function App() {
 
     const newEntry: HistoryEntry = {
       id: Date.now().toString(),
-      date: new Date().toLocaleString(language === 'ar' ? 'ar-EG' : 'en-US'),
+      date: new Date().toISOString(),
       meal,
+      mealTiming,
+      icRatioUsed: currentMealIc,
       carbs: totalCarbs,
       insulin: insulinDose,
       items: [...currentMealItems]
     };
+
+    // Auto log blood sugar reading if provided
+    if (typeof mgDl === 'number' && mgDl > 0) {
+      let mealKey: keyof DailyReading = 'beforeBreakfast';
+      if (meal === 'breakfast') mealKey = mealTiming === 'before' ? 'beforeBreakfast' : 'afterBreakfast2h';
+      else if (meal === 'lunch') mealKey = mealTiming === 'before' ? 'beforeLunch' : 'afterLunch2h';
+      else if (meal === 'dinner') mealKey = mealTiming === 'before' ? 'beforeDinner' : 'afterDinner2h';
+      else if (meal === 'snack') mealKey = mealTiming === 'before' ? 'beforeBed' : 'duringSleep';
+      
+      addReadingToLog(mealKey);
+    }
+
     const updatedHistory = [newEntry, ...history];
     setHistory(updatedHistory);
-    localStorage.setItem('hero_history', JSON.stringify(updatedHistory));
+    secureStorage.setItem('hero_history', JSON.stringify(updatedHistory));
     setCurrentMealItems([]);
     setIsDoseWarning(false);
-    alert(language === 'ar' ? 'تم حفظ السجل يا بطل!' : 'Saved to history, Hero!');
+    showToast(language === 'ar' ? 'تم حفظ سجل الوجبة والأنسولين بنجاح! 🎯' : 'Meal and insulin logged successfully! 🎯');
   };
 
   const deleteHistoryItem = (id: string) => {
     const updatedHistory = history.filter(item => item.id !== id);
     setHistory(updatedHistory);
-    localStorage.setItem('hero_history', JSON.stringify(updatedHistory));
+    secureStorage.setItem('hero_history', JSON.stringify(updatedHistory));
   };
 
   const addCustomFood = (name: string, carbs: number, unit: string = "100g") => {
@@ -886,10 +2216,62 @@ export default function App() {
     addFoodToMeal(name, carbs, unit);
   };
 
+  const handleImportIsensReadings = async (readings: Array<{ value: number; timestamp: number }>) => {
+    if (!readings || readings.length === 0) return;
+    const today = getLocalYMD();
+    let updated = [...dailyReadings];
+    let existingIndex = updated.findIndex(r => r.date === today);
+
+    readings.forEach(r => {
+      const timeStr = new Date(r.timestamp).toTimeString().substring(0, 5);
+      const newExtra: ExtraReading = {
+        id: Math.random().toString(36).substr(2, 9),
+        time: timeStr,
+        label: language === 'ar' ? 'جهاز iSens' : 'iSens Meter',
+        mgdl: r.value.toString()
+      };
+
+      if (existingIndex >= 0) {
+        updated[existingIndex] = {
+          ...updated[existingIndex],
+          extraReadings: [...(updated[existingIndex].extraReadings || []), newExtra]
+        };
+      } else {
+        const newReading: DailyReading = {
+          id: Math.random().toString(36).substr(2, 9),
+          date: today,
+          beforeBreakfast: '',
+          afterBreakfast2h: '',
+          beforeLunch: '',
+          afterLunch2h: '',
+          beforeDinner: '',
+          afterDinner2h: '',
+          beforeBed: '',
+          duringSleep: '',
+          notes: language === 'ar' ? 'مستورد من جهاز iSens' : 'Imported from iSens Device',
+          extraReadings: [newExtra]
+        };
+        updated = [newReading, ...updated];
+        existingIndex = 0;
+      }
+    });
+
+    setDailyReadings(updated);
+    await saveReadingsToAndroidDataFolder(updated);
+  };
+
   const addDailyReading = () => {
+    const targetDate = logDateFilter || getLocalYMD();
+    
+    // Check if targetDate already exists
+    if (dailyReadings.some(r => r.date === targetDate)) {
+      alert(language === 'ar' ? 'يوجد سجل لهذا التاريخ بالفعل!' : 'A record for this date already exists!');
+      return;
+    }
+
     const newReading: DailyReading = {
       id: Date.now().toString(),
-      date: new Date().toLocaleDateString(language === 'ar' ? 'ar-EG' : 'en-US'),
+      date: targetDate,
       beforeBreakfast: '',
       afterBreakfast2h: '',
       beforeLunch: '',
@@ -907,17 +2289,147 @@ export default function App() {
     setDailyReadings(dailyReadings.map(r => r.id === id ? { ...r, [field]: value } : r));
   };
 
+  const updateExtraReading = (dayId: string, extraId: string, value: string) => {
+    setDailyReadings(dailyReadings.map(r => {
+      if (r.id === dayId && r.extraReadings) {
+        return {
+          ...r,
+          extraReadings: r.extraReadings.map(ex => ex.id === extraId ? { ...ex, mgdl: value } : ex)
+        };
+      }
+      return r;
+    }));
+  };
+
+  const deleteExtraReading = (dayId: string, extraId: string) => {
+    setDailyReadings(dailyReadings.map(r => {
+      if (r.id === dayId && r.extraReadings) {
+        return {
+          ...r,
+          extraReadings: r.extraReadings.filter(ex => ex.id !== extraId)
+        };
+      }
+      return r;
+    }));
+  };
+
   const deleteDailyReading = (id: string) => {
     setDailyReadings(dailyReadings.filter(r => r.id !== id));
+  };
+
+  const getIntervalKey = (timeStr: string): string => {
+    const [h] = timeStr.split(':').map(Number);
+    if (h >= 0 && h < 4) return 'duringSleep';
+    if (h >= 4 && h < 9) return 'beforeBreakfast';
+    if (h >= 9 && h < 12) return 'afterBreakfast2h';
+    if (h >= 12 && h < 14) return 'beforeLunch';
+    if (h >= 14 && h < 17) return 'afterLunch2h';
+    if (h >= 17 && h < 20) return 'beforeDinner';
+    if (h >= 20 && h < 22) return 'afterDinner2h';
+    return 'beforeBed';
   };
 
   const filteredFoods = [...foodDatabase, ...userFoods].filter(food => 
     food.name.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
+  const getGraphData = () => {
+    let cutoff = new Date();
+    let endCutoff = new Date();
+    cutoff.setHours(0, 0, 0, 0);
+    endCutoff.setHours(23, 59, 59, 999);
+    
+    if (graphFilter === 'day') {
+      if (logDateFilter) {
+        const [y, m, day] = logDateFilter.split('T')[0].split('-');
+        cutoff = new Date(parseInt(y), parseInt(m)-1, parseInt(day));
+        endCutoff = new Date(parseInt(y), parseInt(m)-1, parseInt(day), 23, 59, 59, 999);
+      }
+    } else if (graphFilter === 'week') {
+      cutoff.setDate(cutoff.getDate() - 7);
+      endCutoff.setFullYear(2100);
+    } else if (graphFilter === 'month') {
+      cutoff.setMonth(cutoff.getMonth() - 1);
+      endCutoff.setFullYear(2100);
+    } else if (graphFilter === '3months') {
+      cutoff.setMonth(cutoff.getMonth() - 3);
+      endCutoff.setFullYear(2100);
+    } else if (graphFilter === 'all') {
+      cutoff.setFullYear(2000);
+      endCutoff.setFullYear(2100);
+    }
+
+    let flatData: { date: Date; value: number; label: string }[] = [];
+    
+    dailyReadings.forEach(reading => {
+      let d: Date;
+      if (reading.date && reading.date.includes('-')) {
+        const [y, m, day] = reading.date.split('T')[0].split('-');
+        d = new Date(parseInt(y), parseInt(m)-1, parseInt(day));
+      } else {
+        d = new Date(reading.date);
+      }
+      
+      if (isNaN(d.getTime())) d = new Date(parseInt(reading.id));
+      if (isNaN(d.getTime())) return;
+      if (d < cutoff || d > endCutoff) return;
+      
+      const addPoint = (valStr: string, label: string, hrOffset: number) => {
+        const val = parseInt(valStr);
+        if (!isNaN(val)) {
+          const ptTime = new Date(d);
+          ptTime.setHours(hrOffset);
+          flatData.push({ date: ptTime, value: val, label });
+        }
+      };
+      addPoint(reading.beforeBreakfast, language === 'ar' ? 'قبل الإفطار' : 'Before Breakfast', 8);
+      addPoint(reading.afterBreakfast2h, language === 'ar' ? 'بعد الإفطار' : 'After Breakfast', 10);
+      addPoint(reading.beforeLunch, language === 'ar' ? 'قبل الغداء' : 'Before Lunch', 13);
+      addPoint(reading.afterLunch2h, language === 'ar' ? 'بعد الغداء' : 'After Lunch', 15);
+      addPoint(reading.beforeDinner, language === 'ar' ? 'قبل العشاء' : 'Before Dinner', 19);
+      addPoint(reading.afterDinner2h, language === 'ar' ? 'بعد العشاء' : 'After Dinner', 21);
+      addPoint(reading.beforeBed, language === 'ar' ? 'قبل النوم' : 'Before Bed', 23);
+      addPoint(reading.duringSleep, language === 'ar' ? 'أثناء النوم' : 'During Sleep', 3);
+
+      if (reading.extraReadings) {
+        reading.extraReadings.forEach(ex => {
+          const val = parseInt(ex.mgdl);
+          if (!isNaN(val)) {
+            const ptTime = new Date(d);
+            const [h, m] = ex.time.split(':').map(Number);
+            ptTime.setHours(h || 12, m || 0);
+            flatData.push({ date: ptTime, value: val, label: ex.label || (language === 'ar' ? 'إضافي' : 'Extra') });
+          }
+        });
+      }
+    });
+
+    flatData = flatData.sort((a,b) => a.date.getTime() - b.date.getTime());
+    
+    return flatData.map(d => ({
+      timeStr: d.date.toLocaleDateString() + ' ' + d.date.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}),
+      value: d.value,
+      label: d.label
+    }));
+  };
+
+  const getStats = (data: {value: number}[]) => {
+    if (data.length === 0) return { avg: 0, count: 0, status: language === 'ar' ? 'لا توجد بيانات' : 'No Data' };
+    const avg = Math.round(data.reduce((a,b) => a+b.value, 0) / data.length);
+    let status = '';
+    if (avg < 60) status = language === 'ar' ? 'انخفاض حاد' : 'Severe Low';
+    else if (avg <= 90) status = language === 'ar' ? 'منخفض' : 'Low';
+    else if (avg <= 140) status = language === 'ar' ? 'نسبة مثالية' : 'Ideal Ratio';
+    else if (avg <= 180) status = language === 'ar' ? 'جيد' : 'Good';
+    else if (avg <= 230) status = language === 'ar' ? 'مرتفع متوسط' : 'Mid High';
+    else status = language === 'ar' ? 'مرتفع حاد' : 'Severe High';
+    
+    return { avg, count: data.length, status };
+  };
+
   if (!isOnboarded) {
     return (
-      <div className="min-h-screen bg-[#f0f2f5] flex items-center justify-center p-6 font-sans" dir={isRtl ? "rtl" : "ltr"}>
+      <div className="min-h-[100dvh] bg-[#f0f2f5] flex items-center justify-center p-6 font-sans" dir={isRtl ? "rtl" : "ltr"}>
         <motion.div 
           initial={{ opacity: 0, scale: 0.9 }}
           animate={{ opacity: 1, scale: 1 }}
@@ -939,7 +2451,7 @@ export default function App() {
                 <User className="w-12 h-12 text-gray-300 group-hover:text-emerald-500 transition-colors" />
               )}
               <div className="absolute bottom-0 right-0 bg-emerald-500 p-2 rounded-full text-white shadow-lg">
-                <Camera className="w-4 h-4" />
+                <ImageIcon className="w-4 h-4" />
               </div>
             </div>
             <input type="file" ref={fileInputRef} onChange={handleImageUpload} className="hidden" accept="image/*" />
@@ -960,7 +2472,41 @@ export default function App() {
               />
             </div>
 
-                    <div className="grid grid-cols-2 gap-4">
+            {/* Gender Selection */}
+            <div className={isRtl ? "text-right" : "text-left"}>
+              <label className="text-[11px] font-black text-gray-500 uppercase flex items-center gap-2 px-2 mb-2">
+                <User size={12} className="text-emerald-500" />
+                {language === 'ar' ? 'الجنس (بطل أم بطلة؟)' : 'Gender (Boy or Girl?)'}
+              </label>
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setUserGender('male')}
+                  className={`py-3.5 px-4 rounded-2xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                    userGender === 'male' 
+                      ? 'bg-gradient-to-r from-blue-500 to-indigo-600 text-white shadow-lg scale-102 border-2 border-blue-400' 
+                      : 'neumorphic-flat text-gray-600 hover:bg-gray-100'
+                  }`}
+                >
+                  <span className="text-xl">👦</span>
+                  <span>{language === 'ar' ? 'ذكر (بطل 👦)' : 'Male (Boy)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUserGender('female')}
+                  className={`py-3.5 px-4 rounded-2xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                    userGender === 'female' 
+                      ? 'bg-gradient-to-r from-pink-500 to-rose-600 text-white shadow-lg scale-102 border-2 border-pink-400' 
+                      : 'neumorphic-flat text-gray-600 hover:bg-gray-100'
+                  }`}
+                >
+                  <span className="text-xl">👧</span>
+                  <span>{language === 'ar' ? 'أنثى (بطلة 👧)' : 'Female (Girl)'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
               <div className={isRtl ? "text-right" : "text-left"}>
                 <label className="text-[11px] font-black text-gray-500 uppercase flex items-center gap-2 px-2 mb-2">
                   <Activity size={12} className="text-emerald-500" />
@@ -995,6 +2541,23 @@ export default function App() {
                 />
               </div>
             </div>
+
+            {/* Pediatric Check Warning Banner on Welcome screen if age < 15 */}
+            {userAge !== '' && Number(userAge) < 15 && (
+              <div className="p-3.5 rounded-2xl bg-amber-50 border-2 border-amber-300 text-amber-900 text-xs font-semibold text-start flex items-start gap-2.5 shadow-sm animate-fadeIn">
+                <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold text-amber-900 mb-0.5">
+                    {language === 'ar' ? '👦👧 تنبيه خاص بفحوصات الأطفال (تحت 15 سنة)' : '👦👧 Special Pediatric Notice (Under 15)'}
+                  </p>
+                  <p className="text-[11px] text-amber-800 leading-relaxed">
+                    {language === 'ar'
+                      ? 'لأن العمر أقل من 15 سنة، سيقوم التطبيق بتنبيهك بانتظام لإجراء فحوصات متابعة نمو القامة (الطول)، الوزن، سلامة القلب، وفحص المعدة (السيلياك).'
+                      : 'Since age is under 15, the app will remind you to track height, weight, cardiac safety, and stomach (celiac) health.'}
+                  </p>
+                </div>
+              </div>
+            )}
 
             <div className={isRtl ? "text-right" : "text-left"}>
               <label className="text-[11px] font-black text-gray-500 uppercase flex items-center gap-2 px-2 mb-2">
@@ -1072,13 +2635,24 @@ export default function App() {
               />
             </div>
             
-            <button 
-              onClick={handleOnboarding}
-              disabled={!userName.trim() || userAge === ''}
-              className={`w-full py-4 rounded-2xl font-bold text-lg shadow-lg transition-all ${userName.trim() && userAge !== '' ? 'bg-emerald-500 text-white hover:bg-emerald-600 active:scale-95' : 'bg-gray-200 text-gray-400 cursor-not-allowed'}`}
-            >
-              {t.startBtn}
-            </button>
+            <div className="flex flex-col gap-3 pt-4">
+              <button 
+                onClick={handleOnboarding}
+                disabled={!userName.trim() || userAge === ''}
+                className={`w-full py-4 rounded-2xl font-bold text-lg shadow-lg transition-all ${userName.trim() && userAge !== '' ? 'bg-emerald-500 text-white hover:bg-emerald-600 active:scale-95' : 'bg-gray-200 text-gray-400 cursor-not-allowed'}`}
+              >
+                {t.startBtn}
+              </button>
+              
+              <button 
+                onClick={handleDriveRestore}
+                disabled={isDriveSyncing}
+                className="w-full py-4 rounded-2xl font-bold text-sm bg-white border border-gray-200 text-gray-600 hover:bg-gray-50 flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+              >
+                <Download className={`w-5 h-5 text-blue-500 ${isDriveSyncing ? 'animate-pulse' : ''}`} />
+                {language === 'ar' ? 'استعادة من درايف' : 'Load from Google Drive'}
+              </button>
+            </div>
           </div>
         </motion.div>
       </div>
@@ -1086,9 +2660,9 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen font-sans pb-44 bg-[#f0f2f5]" dir={isRtl ? "rtl" : "ltr"}>
+    <div className="min-h-[100dvh] font-sans pb-44 bg-[#f0f2f5] dark:bg-black" dir={isRtl ? "rtl" : "ltr"}>
       {/* Curved Header */}
-      <header className="relative bg-emerald-500 text-white pt-8 pb-20 rounded-b-[40px] shadow-xl overflow-hidden">
+      <header className="relative bg-emerald-500 dark:bg-black dark:border-b dark:border-zinc-900 text-white pt-8 pb-20 rounded-b-[40px] shadow-xl overflow-hidden">
         <div className="absolute top-0 right-0 w-96 h-96 bg-white/10 rounded-full -mr-48 -mt-48 blur-3xl" />
         <div className="absolute bottom-0 left-0 w-80 h-80 bg-emerald-400/20 rounded-full -ml-32 -mb-32 blur-2xl" />
         
@@ -1104,7 +2678,10 @@ export default function App() {
               )}
             </div>
             <div>
-              <h1 className="text-2xl sm:text-3xl font-black tracking-tight">{userName}</h1>
+              <h1 className="text-2xl sm:text-3xl font-black tracking-tight flex items-center gap-2">
+                <span>{userName}</span>
+                <span className="text-xl" title={userGender === 'male' ? 'Boy' : 'Girl'}>{userGender === 'male' ? '👦' : '👧'}</span>
+              </h1>
               <div className="flex items-center gap-1 text-emerald-100 text-sm font-medium">
                 <Trophy className="w-4 h-4" />
                 <span>{t.hero}</span>
@@ -1112,14 +2689,55 @@ export default function App() {
             </div>
           </div>
           
-          <div className="flex items-center gap-3">
-            <button 
-              onClick={() => setShowSettingsModal(true)}
-              className="w-14 h-14 rounded-2xl bg-white/20 flex items-center justify-center border border-white/30 hover:bg-white/30 transition-all active:scale-90 shadow-lg relative"
-              title={t.settings}
+          <div className="flex items-center gap-2 sm:gap-3">
+            {isSecretConsoleUnlocked && (
+              <button
+                onClick={() => setIsSecretConsoleOpen(true)}
+                className="px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-xl sm:rounded-2xl bg-slate-900/90 text-violet-300 border border-violet-500/60 shadow-lg hover:bg-slate-800 transition-all active:scale-95 flex items-center gap-1.5 text-xs font-mono font-bold cursor-pointer"
+                title={language === 'ar' ? 'فتح سجل الأكواد السري والطلبات' : 'Open Secret Code Console'}
+              >
+                <Terminal size={15} className="text-emerald-400 animate-pulse shrink-0" />
+                <span className="hidden sm:inline">{language === 'ar' ? 'سجل الكود' : 'Code Logs'}</span>
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+              </button>
+            )}
+            <SosButton language={language} />
+
+            {/* Voice Assistant Trigger */}
+            <button
+              type="button"
+              onClick={() => setShowVoiceAssistantModal(true)}
+              className="px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-xl sm:rounded-2xl bg-emerald-400 text-slate-950 border border-emerald-300 shadow-lg hover:bg-emerald-300 transition-all active:scale-95 flex items-center gap-1.5 text-xs font-black cursor-pointer animate-bounce"
+              title={language === 'ar' ? 'المساعد الصوتي هيرو (قل: هيرو!)' : 'Hero Voice Assistant (Say "Hero")'}
             >
-              <Settings className="w-7 h-7" />
-              <span className="absolute -top-1 -right-1 bg-white text-emerald-600 text-[10px] font-black px-1.5 py-0.5 rounded-lg uppercase shadow-sm">
+              <Mic size={15} className="text-slate-950" />
+              <span className="hidden sm:inline">{language === 'ar' ? 'المساعد الصوتي 🎙️' : 'Hero Voice 🎙️'}</span>
+            </button>
+
+            {/* Google Health SDK Connector Button */}
+            <button
+              type="button"
+              onClick={() => setShowGoogleHealthModal(true)}
+              className="px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-xl sm:rounded-2xl bg-teal-500/20 text-teal-200 border border-teal-400/40 shadow-lg hover:bg-teal-500/30 transition-all active:scale-95 flex items-center gap-1.5 text-xs font-black cursor-pointer"
+              title={language === 'ar' ? 'ربط ومزامنة Google Health API SDK' : 'Connect & Sync Google Health API SDK'}
+            >
+              <Heart size={15} className="text-teal-400 animate-pulse shrink-0" />
+              <span className="hidden sm:inline">{language === 'ar' ? 'Google Health 🟢' : 'Google Health 🟢'}</span>
+            </button>
+            {/* Online/Offline status indicator */}
+            <div className={`flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1 sm:py-1.5 rounded-full border border-white/20 text-[10px] sm:text-xs font-bold ${isOnline ? 'bg-emerald-400/20 text-emerald-50' : 'bg-red-400/30 text-white'}`} title={isOnline ? 'Online' : 'Offline Mode'}>
+              <div className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-300 animate-pulse' : 'bg-red-400'}`}></div>
+              <span className="hidden sm:inline">{isOnline ? (language === 'ar' ? 'متصل' : 'Online') : (language === 'ar' ? 'غير متصل (DB محلي)' : 'Offline (Local DB)')}</span>
+              <span className="sm:hidden">{isOnline ? (language === 'ar' ? 'متصل' : 'Online') : (language === 'ar' ? 'غير متصل' : 'Offline')}</span>
+            </div>
+
+            <button 
+              onClick={() => setIsSidebarOpen(true)}
+              className="w-10 h-10 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl bg-white/20 flex items-center justify-center border border-white/30 hover:bg-white/30 transition-all active:scale-90 shadow-lg relative"
+              title={language === 'ar' ? 'القائمة والتحكم' : 'Menu & Control'}
+            >
+              <Menu className="w-5 h-5 sm:w-7 sm:h-7" />
+              <span className="absolute -top-1 -right-1 bg-white text-emerald-600 text-[9px] sm:text-[10px] font-black px-1 sm:px-1.5 py-0 sm:py-0.5 rounded-lg uppercase shadow-sm">
                 {language}
               </span>
             </button>
@@ -1127,29 +2745,249 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Navigation */}
-      <div className="container mx-auto px-6 -mt-12 relative z-20">
-        <div className="neumorphic-card p-2 flex gap-2 max-w-2xl mx-auto">
-          {[
-            { id: 'sugarStory', label: t.sugarStory, icon: BookOpen },
-            { id: 'calculator', label: t.calculator, icon: Calculator },
-            { id: 'log', label: t.log, icon: HistoryIcon },
-            { id: 'emergency', label: t.emergencyTab, icon: AlertTriangle },
-            { id: 'hero', label: t.heroCorner, icon: Trophy },
-          ].map((tab) => (
-            <button 
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={`flex-1 flex flex-col sm:flex-row items-center justify-center gap-2 py-4 rounded-2xl transition-all ${activeTab === tab.id ? 'neumorphic-button-active text-emerald-600 font-bold' : 'text-gray-500 hover:bg-gray-50'}`}
-            >
-              <tab.icon className="w-5 h-5" />
-              <span className="text-xs sm:text-base font-bold">{tab.label}</span>
-            </button>
-          ))}
-        </div>
+      {/* 
+        DEVELOPER HELP: UNIFIED NAVIGATION REFRACTORY
+        -------------------------------------------
+        Previously, the main views (tabs) were rendered inline as horizontal buttons. 
+        To simplify the UI, we consolidated all active views into a Single launcher button.
+        Clicking this launcher, or the top menu button, reveals an animated custom sliding Sidebar Drawer (Framer Motion).
+        This sidebar integrates:
+          - Active view selections (Tabs)
+          - Medical profile information 
+          - Configuration menus (General, Hot Settings, Doctor Plan, APIs)
+          - Adaptive Language (Arabic / English) and Dark Mode switches.
+      */}
+      {/* Main Navigation - Integrated Single Control & Navigation Button */}
+      <div className="container mx-auto px-4 -mt-8 sm:-mt-16 relative z-20 flex justify-center">
+        <button 
+          onClick={() => setIsSidebarOpen(true)}
+          className="neumorphic-card px-6 py-4.5 sm:px-8 sm:py-5 flex items-center justify-between gap-4 max-w-xl w-full shadow-lg hover:scale-102 hover:shadow-xl transition-all duration-300 group cursor-pointer border border-emerald-500/10 active:scale-98"
+          title={language === 'ar' ? 'افتح لوحة التنقل والتحكم' : 'Open Navigation & Control Panel'}
+        >
+          <div className="flex items-center gap-3.5">
+            <div className="p-3 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+              {(() => {
+                const currentTab = [
+                  { id: 'sugarStory', icon: BookOpen },
+                  { id: 'calculator', icon: Calculator },
+                  { id: 'log', icon: HistoryIcon },
+                  { id: 'devices', icon: Activity },
+                  { id: 'emergency', icon: AlertTriangle },
+                  { id: 'hero', icon: Trophy },
+                ].find(tab => tab.id === activeTab) || { icon: BookOpen };
+                const IconComp = currentTab.icon;
+                return <IconComp className="w-6 h-6 sm:w-7 sm:h-7 animate-pulse text-emerald-500 dark:text-emerald-400" />;
+              })()}
+            </div>
+            <div className="text-start">
+              <span className="text-[10px] uppercase font-black text-emerald-600 dark:text-emerald-400 tracking-widest block">
+                {language === 'ar' ? 'الصفحة النشطة حالياً' : 'Current Active View'}
+              </span>
+              <span className="text-base sm:text-lg font-black text-gray-800 dark:text-gray-100 block">
+                {[
+                  { id: 'sugarStory', label: t.sugarStory },
+                  { id: 'calculator', label: t.calculator },
+                  { id: 'log', label: t.log },
+                  { id: 'devices', label: language === 'ar' ? 'الأجهزة' : 'Devices' },
+                  { id: 'emergency', label: t.emergencyTab },
+                  { id: 'hero', label: t.heroCorner },
+                ].find(tab => tab.id === activeTab)?.label}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-500 text-white font-black text-xs uppercase tracking-wider group-hover:bg-emerald-600 transition-colors shadow-md">
+            <Menu className="w-4 h-4" />
+            <span>{language === 'ar' ? 'القائمة والتحكم' : 'Menu'}</span>
+          </div>
+        </button>
       </div>
 
-      <main className="container mx-auto px-6 mt-12 max-w-xl">
+      <main className="container mx-auto px-4 sm:px-6 mt-12 max-w-3xl">
+        {/* Pediatric Health Alert Banner for Children under 15 */}
+        {userAge !== '' && Number(userAge) < 15 && (
+          <motion.div 
+            initial={{ opacity: 0, y: -10 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="mb-8 p-5 rounded-3xl bg-gradient-to-r from-amber-500/10 via-orange-500/10 to-rose-500/10 border-2 border-amber-500/30 backdrop-blur-md relative overflow-hidden shadow-sm"
+          >
+            <div className="flex items-start gap-3.5">
+              <div className="p-3 bg-amber-500 text-white rounded-2xl shadow-md shrink-0">
+                <Heart className="w-6 h-6 animate-pulse" />
+              </div>
+              <div className="space-y-2 flex-1">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-base font-black text-amber-900 dark:text-amber-200">
+                      {language === 'ar' ? '👦👧 تنبيه الفحوصات الدورية للبطل الصغير (تحت 15 سنة)' : '👦👧 Pediatric Health Alert (Under 15)'}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-white uppercase tracking-wider">
+                      {language === 'ar' ? 'فحوصات موصى بها' : 'Recommended Checks'}
+                    </span>
+                  </div>
+                </div>
+                <p className="text-xs sm:text-sm font-medium text-amber-800 dark:text-amber-300 leading-relaxed">
+                  {language === 'ar' 
+                    ? 'لأن عمر البطل أقل من 15 سنة، يوصى بإجراء فحوصات طبية دورية للتحقق من سلامة نمو القامة (الطول)، الوزن، صحة القلب والدورة الدموية، وفحص المعدة والجهاز الهضمي (حساسية القمح السيلياك).'
+                    : 'Since the hero is under 15, periodic checkups are recommended to monitor height stature, weight growth, cardiac health, and stomach/digestive health (celiac screening).'}
+                </p>
+                <div className="pt-2 flex flex-wrap gap-2 items-center">
+                  <button
+                    onClick={() => setShowChildHealthModal(true)}
+                    className="px-4 py-2.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white text-xs font-black rounded-xl shadow-md transition-all active:scale-95 flex items-center gap-2 cursor-pointer"
+                  >
+                    <Sparkles size={15} />
+                    <span>{language === 'ar' ? 'فتح سجل فحوصات الطفل والنمو' : 'Open Child Health & Growth Tracker'}</span>
+                  </button>
+                  {childHeight !== '' && (
+                    <span className="text-xs font-bold text-amber-800 dark:text-amber-200 bg-amber-100/90 dark:bg-amber-950/80 px-3 py-1.5 rounded-xl border border-amber-200 dark:border-amber-800">
+                      📏 {language === 'ar' ? `الطول المسجل: ${childHeight} سم` : `Logged Height: ${childHeight} cm`}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          </motion.div>
+        )}
+
+        {/* Daily Insulin Units Goal & Progress Ring Card */}
+        {(() => {
+          const targetDoseLimit = maxDailyDose !== '' && Number(maxDailyDose) > 0 ? Number(maxDailyDose) : 40;
+          const ratio = totalInsulinToday / targetDoseLimit;
+          const remainingDose = Math.max(0, targetDoseLimit - totalInsulinToday);
+
+          return (
+            <motion.div 
+              initial={{ opacity: 0, y: -10 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="mb-8 p-6 rounded-3xl bg-white dark:bg-slate-800/90 border border-emerald-500/10 dark:border-slate-700/60 shadow-lg relative overflow-hidden"
+            >
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-6">
+                {/* Left Info & Status */}
+                <div className="flex-1 space-y-3 text-center sm:text-start">
+                  <div className="flex items-center justify-center sm:justify-start gap-2.5">
+                    <div className="p-2.5 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 rounded-2xl shadow-sm">
+                      <PieChart size={20} />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-black text-gray-800 dark:text-gray-100">
+                        {language === 'ar' ? 'متابعة وحدات الأنسولين اليومية' : 'Daily Insulin Units Tracker'}
+                      </h3>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 font-bold">
+                        {language === 'ar' ? 'حلقة التقدم والحد الأقصى للجرعة اليومية للبطل' : 'Daily dose limit progress ring for hero'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap">
+                      <span className={`text-2xl sm:text-3xl font-black ${
+                        ratio > 1 
+                          ? 'text-rose-600 dark:text-rose-400' 
+                          : ratio > 0.8 
+                          ? 'text-amber-600 dark:text-amber-400' 
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}>
+                        {totalInsulinToday} <span className="text-xs sm:text-sm font-bold text-gray-400">/ {targetDoseLimit} {language === 'ar' ? 'وحدة' : 'U'}</span>
+                      </span>
+                      <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${
+                        ratio > 1 
+                          ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300' 
+                          : ratio > 0.8 
+                          ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300' 
+                          : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                      }`}>
+                        {Math.round(ratio * 100)}%
+                      </span>
+                    </div>
+
+                    {/* Dynamic Status Banner */}
+                    <p className="text-xs font-bold text-gray-600 dark:text-gray-300">
+                      {ratio > 1 ? (
+                        <span className="text-rose-600 dark:text-rose-400 flex items-center justify-center sm:justify-start gap-1">
+                          <AlertCircle size={14} />
+                          {language === 'ar' 
+                            ? `تجاوزت الحد الأقصى للجرعة اليومية بـ ${(totalInsulinToday - targetDoseLimit).toFixed(1)} وحدة!` 
+                            : `Exceeded max daily dose limit by ${(totalInsulinToday - targetDoseLimit).toFixed(1)} units!`}
+                        </span>
+                      ) : ratio > 0.8 ? (
+                        <span className="text-amber-600 dark:text-amber-400 flex items-center justify-center sm:justify-start gap-1">
+                          <AlertTriangle size={14} />
+                          {language === 'ar' 
+                            ? `تقترب من الجرعة القصوى! متبقي ${remainingDose.toFixed(1)} وحدة` 
+                            : `Approaching max limit! ${remainingDose.toFixed(1)} units remaining`}
+                        </span>
+                      ) : (
+                        <span className="text-emerald-600 dark:text-emerald-400 flex items-center justify-center sm:justify-start gap-1">
+                          <CheckCircle2 size={14} />
+                          {language === 'ar' 
+                            ? `متبقي ${remainingDose.toFixed(1)} وحدة أنسولين اليوم من الحد الأقصى` 
+                            : `${remainingDose.toFixed(1)} units remaining today out of max limit`}
+                        </span>
+                      )}
+                    </p>
+                  </div>
+
+                  <div className="pt-1 flex justify-center sm:justify-start">
+                    <button
+                      onClick={() => {
+                        setTempMaxDoseInput(maxDailyDose !== '' ? maxDailyDose : targetDoseLimit);
+                        setShowInsulinGoalModal(true);
+                      }}
+                      className="px-3.5 py-1.5 rounded-xl bg-gray-100 dark:bg-slate-700/80 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-gray-700 dark:text-gray-200 text-xs font-bold transition-all flex items-center gap-1.5 border border-gray-200/60 dark:border-slate-600 cursor-pointer shadow-sm active:scale-95"
+                    >
+                      <Target size={14} className="text-emerald-500" />
+                      <span>{language === 'ar' ? 'تخصيص حد الأنسولين اليومي' : 'Custom Daily Insulin Limit'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Right SVG Progress Ring */}
+                <div className="relative w-32 h-32 shrink-0 flex items-center justify-center">
+                  <svg className="w-full h-full transform -rotate-90" viewBox="0 0 100 100">
+                    {/* Background Track */}
+                    <circle
+                      cx="50"
+                      cy="50"
+                      r="42"
+                      className="stroke-gray-100 dark:stroke-slate-700"
+                      strokeWidth="10"
+                      fill="transparent"
+                    />
+                    {/* Progress Circle */}
+                    <circle
+                      cx="50"
+                      cy="50"
+                      r="42"
+                      className={`transition-all duration-1000 ease-out ${
+                        ratio > 1 
+                          ? 'stroke-rose-500' 
+                          : ratio > 0.8 
+                          ? 'stroke-amber-500' 
+                          : 'stroke-emerald-500'
+                      }`}
+                      strokeWidth="10"
+                      strokeDasharray={263.89}
+                      strokeDashoffset={263.89 - Math.min(1, ratio) * 263.89}
+                      strokeLinecap="round"
+                      fill="transparent"
+                    />
+                  </svg>
+                  {/* Center Label inside Ring */}
+                  <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-2">
+                    <span className="text-xl font-black text-gray-800 dark:text-gray-100 leading-none">
+                      {Math.round(ratio * 100)}%
+                    </span>
+                    <span className="text-[10px] font-bold text-gray-400 mt-1 uppercase tracking-tighter">
+                      {language === 'ar' ? 'الجرعة القصوى' : 'Max Limit'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          );
+        })()}
+
         <AnimatePresence mode="wait">
           {activeTab === 'sugarStory' && (
             <motion.div
@@ -1196,58 +3034,178 @@ export default function App() {
               exit={{ opacity: 0, y: -20 }}
               className="space-y-10"
             >
-              {/* I:C Ratio Settings */}
-              <section>
-                <div className="flex justify-between items-center mb-4 px-2">
-                  <h2 className="text-lg font-bold text-gray-700">{t.icRatio}</h2>
-                  <Settings className="w-5 h-5 text-gray-400" />
+              {/* Customizable Per-Meal I:C Ratio Settings */}
+              <section className="space-y-3">
+                <div className="flex justify-between items-center px-2">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-lg font-bold text-gray-700 dark:text-gray-200">
+                      {language === 'ar' ? 'معامل الكربوهيدرات (I:C) لكل وجبة' : 'Custom Meal Carb Ratios (I:C)'}
+                    </h2>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                      {language === 'ar' ? 'مستقل لكل وجبة ⚡' : 'Independent per meal ⚡'}
+                    </span>
+                  </div>
                 </div>
-                <div className="neumorphic-card p-6 flex flex-col sm:flex-row items-center justify-between gap-6">
-                  <div className="flex items-center gap-4 w-full sm:w-auto">
-                    <div className="w-14 h-14 rounded-2xl bg-emerald-100 flex items-center justify-center shadow-inner">
-                      <span className="text-emerald-600 font-black text-xl">I:C</span>
+
+                <div className="neumorphic-card p-5 space-y-4">
+                  {/* Quick Meal Ratio Tabs */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    {[
+                      { id: 'breakfast', labelAr: 'الإفطار 🌅', labelEn: 'Breakfast 🌅', val: breakfastIc },
+                      { id: 'lunch', labelAr: 'الغداء ☀️', labelEn: 'Lunch ☀️', val: lunchIc },
+                      { id: 'dinner', labelAr: 'العشاء 🌙', labelEn: 'Dinner 🌙', val: dinnerIc },
+                      { id: 'snack', labelAr: 'سناك 🍎', labelEn: 'Snack 🍎', val: snackIc }
+                    ].map((item) => {
+                      const isSelected = meal === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setMeal(item.id as MealType)}
+                          className={`p-3 rounded-2xl border transition-all flex flex-col items-center justify-center gap-1 cursor-pointer ${
+                            isSelected
+                              ? 'bg-emerald-500 text-white border-emerald-500 shadow-md scale-[1.03]'
+                              : 'bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-200 border-gray-100 dark:border-slate-700 hover:border-emerald-300'
+                          }`}
+                        >
+                          <span className="text-xs font-black">{language === 'ar' ? item.labelAr : item.labelEn}</span>
+                          <span className={`text-base font-black ${isSelected ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                            1:{item.val}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Active Meal Controls */}
+                  <div className="pt-2 border-t border-gray-100 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4">
+                    <div className="flex items-center gap-3 w-full sm:w-auto">
+                      <div className="w-12 h-12 rounded-2xl bg-emerald-100 dark:bg-emerald-950 flex items-center justify-center text-emerald-600 dark:text-emerald-400 font-black text-lg shrink-0">
+                        I:C
+                      </div>
+                      <div>
+                        <p className="text-xs font-black text-gray-800 dark:text-gray-100">
+                          {language === 'ar' 
+                            ? `تعديل معامل وجبة (${meal === 'breakfast' ? 'الإفطار 🌅' : meal === 'lunch' ? 'الغداء ☀️' : meal === 'dinner' ? 'العشاء 🌙' : 'السناك 🍎'})` 
+                            : `Adjust (${meal.toUpperCase()}) Carb Ratio`}
+                        </p>
+                        <p className="text-[11px] font-bold text-gray-400 dark:text-gray-500">
+                          {language === 'ar' ? 'وحدة أنسولين لكل (X) جرام كربوهيدرات' : '1 Unit of Insulin per X grams of Carbs'}
+                        </p>
+                      </div>
                     </div>
-                    <div>
-                      <p className="text-base text-gray-700 font-bold">{t.icRatio}</p>
-                      <p className="text-xs text-gray-400 max-w-[200px]">{t.icDesc}</p>
+
+                    <div className="flex items-center gap-4 shrink-0">
+                      <button 
+                        type="button"
+                        onClick={() => updateMealIc(meal, currentMealIc - 1)}
+                        className="w-11 h-11 rounded-full neumorphic-button flex items-center justify-center text-emerald-600 dark:text-emerald-400 hover:scale-105 active:scale-95 cursor-pointer"
+                      >
+                        <Minus className="w-5 h-5" />
+                      </button>
+                      <div className="text-center">
+                        <span className="text-3xl font-black text-gray-800 dark:text-gray-100 min-w-[50px] inline-block">{currentMealIc}</span>
+                        <span className="text-[10px] font-bold block text-gray-400">g/unit</span>
+                      </div>
+                      <button 
+                        type="button"
+                        onClick={() => updateMealIc(meal, currentMealIc + 1)}
+                        className="w-11 h-11 rounded-full neumorphic-button flex items-center justify-center text-emerald-600 dark:text-emerald-400 hover:scale-105 active:scale-95 cursor-pointer"
+                      >
+                        <Plus className="w-5 h-5" />
+                      </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-6">
-                    <button 
-                      onClick={() => setIcRatio(Math.max(1, icRatio - 1))}
-                      className="w-12 h-12 rounded-full neumorphic-button flex items-center justify-center text-emerald-600"
-                    >
-                      <Minus className="w-6 h-6" />
-                    </button>
-                    <span className="text-4xl font-black text-gray-800 w-16 text-center">{icRatio}</span>
-                    <button 
-                      onClick={() => setIcRatio(icRatio + 1)}
-                      className="w-12 h-12 rounded-full neumorphic-button flex items-center justify-center text-emerald-600"
-                    >
-                      <Plus className="w-6 h-6" />
-                    </button>
-                  </div>
+
+                  <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/40 p-2.5 rounded-xl border border-emerald-200/50 dark:border-emerald-800/40">
+                    💡 {language === 'ar' 
+                      ? `تغيير معامل ${meal === 'breakfast' ? 'الإفطار' : meal === 'lunch' ? 'الغداء' : meal === 'dinner' ? 'العشاء' : 'السناك'} لن يؤثر على معاملات الوجبات الأخرى!`
+                      : `Changing the ${meal} ratio will NOT alter other meal ratios!`}
+                  </p>
                 </div>
               </section>
 
-              {/* Meal Selection */}
-              <section>
-                <h2 className="text-lg font-bold text-gray-700 mb-4 px-2">{language === 'ar' ? 'اختر الوجبة' : 'Select Meal'}</h2>
-                <div className="flex gap-4">
+              {/* Meal & Smart Timing Selection */}
+              <section className="space-y-4">
+                <h2 className="text-lg font-bold text-gray-700 dark:text-gray-200 px-2">
+                  {language === 'ar' ? 'اختر الوجبة وتوقيت التسجيل' : 'Select Meal & Timing'}
+                </h2>
+                
+                {/* Meal Buttons */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   {[
-                    { id: 'breakfast', label: t.breakfast, icon: Apple },
-                    { id: 'lunch', label: t.lunch, icon: Utensils },
-                    { id: 'dinner', label: t.dinner, icon: Moon },
+                    { id: 'breakfast', label: language === 'ar' ? 'الإفطار 🌅' : 'Breakfast 🌅', icon: Apple },
+                    { id: 'lunch', label: language === 'ar' ? 'الغداء ☀️' : 'Lunch ☀️', icon: Utensils },
+                    { id: 'dinner', label: language === 'ar' ? 'العشاء 🌙' : 'Dinner 🌙', icon: Moon },
+                    { id: 'snack', label: language === 'ar' ? 'سناك 🍎' : 'Snack 🍎', icon: Cookie },
                   ].map((item) => (
                     <button
                       key={item.id}
+                      type="button"
                       onClick={() => setMeal(item.id as MealType)}
-                      className={`flex-1 py-5 rounded-[32px] flex flex-col items-center gap-2 transition-all ${meal === item.id ? 'neumorphic-button-active border-2 border-emerald-500/20' : 'neumorphic-card hover:bg-gray-50'}`}
+                      className={`py-4 px-3 rounded-3xl flex flex-col items-center justify-center gap-2 transition-all cursor-pointer ${
+                        meal === item.id 
+                          ? 'neumorphic-button-active border-2 border-emerald-500/30 scale-[1.02]' 
+                          : 'neumorphic-card hover:bg-gray-50 dark:hover:bg-slate-800'
+                      }`}
                     >
-                      <item.icon className={`w-7 h-7 ${meal === item.id ? 'text-emerald-600' : 'text-gray-400'}`} />
-                      <span className={`text-sm font-black ${meal === item.id ? 'text-emerald-700' : 'text-gray-500'}`}>{item.label}</span>
+                      <item.icon className={`w-6 h-6 ${meal === item.id ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-400'}`} />
+                      <span className={`text-xs font-black ${meal === item.id ? 'text-emerald-700 dark:text-emerald-300' : 'text-gray-500'}`}>{item.label}</span>
                     </button>
                   ))}
+                </div>
+
+                {/* Smart Timing Option selector */}
+                <div className="p-4 rounded-3xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-2.5 shadow-sm">
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-xs font-black text-gray-700 dark:text-gray-200 flex items-center gap-1.5">
+                      <Clock size={15} className="text-emerald-500 animate-pulse" />
+                      {language === 'ar' 
+                        ? `توقيت تسجيل قياس ${meal === 'breakfast' ? 'الإفطار' : meal === 'lunch' ? 'الغداء' : meal === 'dinner' ? 'العشاء' : 'السناك'}` 
+                        : `Log Timing for ${meal.toUpperCase()}`}
+                    </span>
+                    <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-100 dark:bg-emerald-950 px-2 py-0.5 rounded-full">
+                      {language === 'ar' ? 'سلس وذكي ⚡' : 'Smart Context ⚡'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setMealTiming('before')}
+                      className={`py-3 px-3 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-2 cursor-pointer border ${
+                        mealTiming === 'before'
+                          ? 'bg-emerald-500 text-white border-emerald-500 shadow-md scale-[1.02]'
+                          : 'bg-white dark:bg-slate-900 text-gray-700 dark:text-gray-200 border-gray-200 dark:border-slate-700 hover:bg-emerald-50/50'
+                      }`}
+                    >
+                      <span>🌅</span>
+                      <span>
+                        {meal === 'breakfast' ? (language === 'ar' ? 'قبل الإفطار' : 'Before Breakfast') :
+                         meal === 'lunch' ? (language === 'ar' ? 'قبل الغداء' : 'Before Lunch') :
+                         meal === 'dinner' ? (language === 'ar' ? 'قبل العشاء' : 'Before Dinner') :
+                         (language === 'ar' ? 'قبل الوجبة الخفيفة' : 'Before Snack')}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setMealTiming('after')}
+                      className={`py-3 px-3 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-2 cursor-pointer border ${
+                        mealTiming === 'after'
+                          ? 'bg-emerald-500 text-white border-emerald-500 shadow-md scale-[1.02]'
+                          : 'bg-white dark:bg-slate-900 text-gray-700 dark:text-gray-200 border-gray-200 dark:border-slate-700 hover:bg-emerald-50/50'
+                      }`}
+                    >
+                      <span>⏱️</span>
+                      <span>
+                        {meal === 'breakfast' ? (language === 'ar' ? 'بعد الإفطار (ساعتان)' : '2h After Breakfast') :
+                         meal === 'lunch' ? (language === 'ar' ? 'بعد الغداء (ساعتان)' : '2h After Lunch') :
+                         meal === 'dinner' ? (language === 'ar' ? 'بعد العشاء (ساعتان)' : '2h After Dinner') :
+                         (language === 'ar' ? 'بعد الوجبة الخفيفة' : 'After Snack')}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               </section>
 
@@ -1373,14 +3331,6 @@ export default function App() {
                 <div className="relative">
                   <div className="flex justify-between items-center mb-2 mx-2">
                     <label className="block text-sm font-bold text-gray-600">{t.searchPlaceholder}</label>
-                    <button 
-                      onClick={() => pdfInputRef.current?.click()}
-                      className="flex items-center gap-2 text-xs font-bold text-emerald-600 hover:text-emerald-700 transition-colors"
-                    >
-                      <Save className="w-4 h-4" />
-                      {t.uploadPdf}
-                    </button>
-                    <input type="file" ref={pdfInputRef} onChange={handlePdfUpload} className="hidden" accept="application/pdf" />
                   </div>
                   <div className="space-y-4">
                     <div className="relative">
@@ -1393,39 +3343,148 @@ export default function App() {
                       />
                       <Search className={`absolute ${isRtl ? 'right-4' : 'left-4'} top-1/2 -translate-y-1/2 text-gray-400 w-5 h-5`} />
                     </div>
-                    <div className="flex gap-3">
-                      <button 
-                        onClick={() => handleAiSearch()}
-                        disabled={isAiLoading || !searchQuery.trim()}
-                        className="flex-1 h-16 rounded-2xl bg-indigo-500 text-white flex items-center justify-center gap-2 shadow-lg hover:bg-indigo-600 transition-all active:scale-90 disabled:opacity-50 disabled:cursor-not-allowed font-bold"
-                        title={t.aiSearch}
-                      >
-                        {isAiLoading ? <Loader2 className="w-6 h-6 animate-spin" /> : <Sparkles className="w-6 h-6" />}
-                        <span className="hidden sm:inline">{t.aiSearch}</span>
-                      </button>
-                      <button 
-                        onClick={() => handleSerperSearch()}
-                        disabled={isSerperLoading || !searchQuery.trim()}
-                        className="flex-1 h-16 rounded-2xl bg-sky-500 text-white flex items-center justify-center gap-2 shadow-lg hover:bg-sky-600 transition-all active:scale-90 disabled:opacity-50 disabled:cursor-not-allowed font-bold"
-                        title={t.webSearch}
-                      >
-                        {isSerperLoading ? <Loader2 className="w-6 h-6 animate-spin" /> : <Search className="w-6 h-6" />}
-                        <span className="hidden sm:inline">{t.webSearch}</span>
-                      </button>
-                      <button 
-                        onClick={() => {
-                          setCustomName(searchQuery);
-                          setShowCustomForm(true);
-                        }}
-                        className="w-16 h-16 rounded-2xl bg-emerald-500 text-white flex items-center justify-center shadow-lg hover:bg-emerald-600 transition-all active:scale-90"
-                        title={language === 'ar' ? 'إضافة طعام جديد' : 'Add New Food'}
-                      >
-                        <Plus className="w-7 h-7" />
-                      </button>
+
+                    {/* Unified Super Brain System Button & Manual Entry */}
+                    <div className="space-y-3">
+                      <div className="flex flex-col sm:flex-row gap-3">
+                        <button
+                          onClick={() => handleUnifiedSearch()}
+                          disabled={isUnifiedLoading || !searchQuery.trim()}
+                          style={{
+                            borderWidth: '4.5px',
+                            borderRadius: '22px',
+                            height: '62.9844px',
+                            width: '321.984px',
+                          }}
+                          className="bg-gradient-to-r from-violet-600 via-fuchsia-600 to-indigo-600 text-white flex items-center justify-center gap-3 shadow-xl hover:brightness-110 active:scale-[0.98] transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer relative overflow-hidden group border border-violet-400/20 leading-[46px] text-[13.5px] no-underline not-italic font-bold"
+                          title={language === 'ar' ? 'البحث عن الكربوهيدرات الموحد بالذكاء الاصطناعي الفائق' : 'Super Unified AI Carb Search'}
+                        >
+                          {isUnifiedLoading ? (
+                            <Loader2 className="w-6 h-6 animate-spin text-white" />
+                          ) : (
+                            <Sparkles className="w-6 h-6 animate-pulse text-yellow-300" />
+                          )}
+                          <span className="tracking-wide flex items-center gap-1.5">
+                            {isUnifiedLoading 
+                              ? (language === 'ar' ? 'جاري الفحص الموحد...' : 'Compiling AI Metrics...') 
+                              : (language === 'ar' ? 'الـمـحـرِّك الـمـوحـد الذكي (نظام رئيسي)' : 'Unified Smart Engine (Primary System)')}
+                            {aiCooldown > 0 && (
+                              <span className="px-2 py-0.5 text-[10px] font-black bg-amber-400 text-gray-950 rounded-full shadow-sm animate-pulse">
+                                ⏳ {aiCooldown}s
+                              </span>
+                            )}
+                          </span>
+
+                          <span className="absolute top-2 right-3 h-5 px-2 bg-emerald-500/90 text-white text-[9px] font-black uppercase rounded-full flex items-center gap-0.5 shadow-sm">
+                            <span className="h-1.5 w-1.5 bg-white rounded-full animate-ping" />
+                            {language === 'ar' ? 'رئيسي' : 'PRIMARY'}
+                          </span>
+                        </button>
+
+                        <button 
+                          onClick={() => {
+                            setCustomName(searchQuery);
+                            setShowCustomForm(true);
+                          }}
+                          style={{
+                            height: '67px',
+                            width: '191.578px',
+                          }}
+                          className="px-6 rounded-3xl bg-emerald-500 text-white flex items-center justify-center gap-2 shadow-lg hover:bg-emerald-600 transition-all active:scale-95 font-bold text-xs sm:text-sm cursor-pointer whitespace-nowrap"
+                          title={language === 'ar' ? 'إضافة طعام جديد' : 'Add New Food'}
+                        >
+                          <Plus className="w-5 h-5 shrink-0" />
+                          <span>{language === 'ar' ? 'إضافة يدوي' : 'Add Manual'}</span>
+                        </button>
+                      </div>
+
+                      {/* Unified Status Message Badge */}
+                      <AnimatePresence>
+                        {unifiedStatusMessage && (
+                          <motion.div 
+                            initial={{ opacity: 0, y: -5 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0 }}
+                            className="bg-indigo-50/80 border border-indigo-100 rounded-2xl p-3.5 flex items-center justify-between text-xs font-semibold text-indigo-950 gap-2"
+                          >
+                            <div className="flex items-center gap-2">
+                              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                              <span>
+                                {language === 'ar' 
+                                  ? 'النظام النشط المستخدم لتحديد القيمة:'
+                                  : 'Active system used to compile metrics:'}
+                              </span>
+                            </div>
+                            <span className="px-3 py-1 rounded-full bg-indigo-100 text-indigo-800 font-bold text-[11px] border border-indigo-200">
+                              {unifiedStatusMessage.system}
+                            </span>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </div>
+
+                    {/* Quick Snacks Horizontal Scroll Section */}
+                    <div className="pt-2">
+                      <div className="flex items-center justify-between mb-2.5 px-1">
+                        <div className="flex items-center gap-2">
+                          <div className="p-1.5 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 rounded-xl">
+                            <Apple size={16} />
+                          </div>
+                          <h3 className="text-xs font-black text-gray-700 dark:text-gray-200 uppercase tracking-wider">
+                            {language === 'ar' ? 'سناك سريع وصحي' : 'Quick Healthy Snacks'}
+                          </h3>
+                        </div>
+                        <span className="text-[10px] font-bold text-gray-400 dark:text-gray-500">
+                          {language === 'ar' ? 'إضافة بضغطة واحدة ⚡' : '1-Click Add ⚡'}
+                        </span>
+                      </div>
+
+                      <div className="flex gap-3 overflow-x-auto pb-3 pt-1 scrollbar-thin scroll-smooth -mx-2 px-2 no-scrollbar snap-x">
+                        {[
+                          { id: 'apple', nameAr: 'تفاحة خضراء', nameEn: 'Green Apple', carbs: 15, unit: '1 piece', icon: '🍏', bg: 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200/80 dark:border-emerald-800/60' },
+                          { id: 'yogurt', nameAr: 'زبادي يوناني', nameEn: 'Greek Yogurt', carbs: 6, unit: '1 pack', icon: '🥛', bg: 'bg-blue-50/80 dark:bg-blue-950/40 border-blue-200/80 dark:border-blue-800/60' },
+                          { id: 'almonds', nameAr: 'حفنة لوز', nameEn: 'Almonds Handful', carbs: 4, unit: '30g', icon: '🥜', bg: 'bg-amber-50/80 dark:bg-amber-950/40 border-amber-200/80 dark:border-amber-800/60' },
+                          { id: 'egg', nameAr: 'بيضة مسلوقة', nameEn: 'Boiled Egg', carbs: 0.6, unit: '1 piece', icon: '🥚', bg: 'bg-yellow-50/80 dark:bg-yellow-950/40 border-yellow-200/80 dark:border-yellow-800/60' },
+                          { id: 'cucumber', nameAr: 'خيار وحمص', nameEn: 'Cucumber & Hummus', carbs: 8, unit: '1 bowl', icon: '🥒', bg: 'bg-teal-50/80 dark:bg-teal-950/40 border-teal-200/80 dark:border-teal-800/60' },
+                          { id: 'strawberry', nameAr: 'طبق فراولة', nameEn: 'Strawberries', carbs: 11, unit: '100g', icon: '🍓', bg: 'bg-rose-50/80 dark:bg-rose-950/40 border-rose-200/80 dark:border-rose-800/60' },
+                          { id: 'darkchoc', nameAr: 'شوكولاتة داكنة 85%', nameEn: 'Dark Chocolate 85%', carbs: 7, unit: '2 squares', icon: '🍫', bg: 'bg-amber-100/60 dark:bg-amber-950/50 border-amber-300/80 dark:border-amber-700/60' },
+                          { id: 'ricecake', nameAr: 'كعك أرز بالجبن', nameEn: 'Rice Cake & Cheese', carbs: 9, unit: '1 piece', icon: '🍘', bg: 'bg-orange-50/80 dark:bg-orange-950/40 border-orange-200/80 dark:border-orange-800/60' },
+                          { id: 'avocado', nameAr: 'نصف أفوكادو', nameEn: 'Half Avocado', carbs: 3, unit: '1/2 pc', icon: '🥑', bg: 'bg-lime-50/80 dark:bg-lime-950/40 border-lime-200/80 dark:border-lime-800/60' },
+                          { id: 'popcorn', nameAr: 'فشار طازج', nameEn: 'Air Popcorn', carbs: 12, unit: '1 cup', icon: '🍿', bg: 'bg-yellow-100/60 dark:bg-yellow-950/50 border-yellow-300/80 dark:border-yellow-700/60' }
+                        ].map((snack) => {
+                          const snackName = language === 'ar' ? snack.nameAr : snack.nameEn;
+                          return (
+                            <button
+                              key={snack.id}
+                              onClick={() => {
+                                addFoodToMeal(snackName, snack.carbs, snack.unit, 100);
+                                setToastMessage(
+                                  language === 'ar' 
+                                    ? `تمت إضافة ${snackName} (${snack.carbs}جم كربوهيدرات)!` 
+                                    : `Added ${snackName} (${snack.carbs}g carbs)!`
+                                );
+                              }}
+                              className={`shrink-0 snap-start p-3 rounded-2xl border transition-all cursor-pointer hover:scale-105 active:scale-95 shadow-sm hover:shadow-md flex items-center gap-2.5 min-w-[155px] ${snack.bg}`}
+                            >
+                              <span className="text-xl p-1 bg-white/80 dark:bg-slate-800/80 rounded-xl shadow-xs shrink-0">{snack.icon}</span>
+                              <div className="text-start space-y-0.5 overflow-hidden flex-1">
+                                <h4 className="text-xs font-black text-gray-800 dark:text-gray-100 truncate">{snackName}</h4>
+                                <div className="flex items-center gap-1">
+                                  <span className="text-xs font-black text-emerald-600 dark:text-emerald-400">{snack.carbs}g</span>
+                                  <span className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase truncate">({snack.unit})</span>
+                                </div>
+                              </div>
+                              <div className="p-1 bg-emerald-500 text-white rounded-full shrink-0">
+                                <Plus size={12} />
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
                   
-                  {searchQuery && !isAiLoading && (
+                  {searchQuery && !isUnifiedLoading && !isAiLoading && (
                     <motion.div 
                       initial={{ opacity: 0, y: -10 }}
                       animate={{ opacity: 1, y: 0 }}
@@ -1534,6 +3593,8 @@ export default function App() {
                     </motion.div>
                   )}
                 </AnimatePresence>
+                
+
 
                 {/* Meal List (Basket) */}
                 <div className="space-y-4">
@@ -1643,8 +3704,192 @@ export default function App() {
               exit={{ opacity: 0, x: -20 }}
               className="space-y-10"
             >
+              {/* Graph Section */}
+              <section className="space-y-6">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 px-2">
+                  <h2 className="text-2xl font-black text-gray-700">{language === 'ar' ? 'إحصائيات السكر' : 'Sugar Statistics'}</h2>
+                  <div className="flex items-center gap-2 bg-white rounded-xl p-1 shadow-sm border border-emerald-100 flex-wrap">
+                    {(['day', 'week', 'month', '3months', 'all'] as const).map(filter => (
+                      <button
+                        key={filter}
+                        onClick={() => setGraphFilter(filter)}
+                        className={`px-4 py-2 rounded-lg text-sm font-bold transition-all ${
+                          graphFilter === filter 
+                            ? 'bg-emerald-500 text-white shadow-md' 
+                            : 'text-gray-500 hover:bg-emerald-50'
+                        }`}
+                      >
+                        {filter === 'day' ? (language === 'ar' ? 'يوم' : 'Day') :
+                         filter === 'week' ? (language === 'ar' ? 'أسبوع' : 'Week') :
+                         filter === 'month' ? (language === 'ar' ? 'شهر' : 'Month') :
+                         filter === '3months' ? (language === 'ar' ? '3 أشهر' : '3 Months') :
+                         (language === 'ar' ? 'الكل' : 'All')}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                
+                {(() => {
+                  const data = getGraphData();
+                  const stats = getStats(data);
+                  return (
+                    <div className="neumorphic-card p-6 space-y-6">
+                      <div className="flex items-center gap-4 border-b border-gray-100 pb-4 flex-wrap">
+                        <div className="text-center px-4 border-r border-gray-100">
+                          <p className="text-sm text-gray-400 font-bold uppercase">{language === 'ar' ? 'القياسات' : 'Measurements'}</p>
+                          <p className="text-3xl font-black text-gray-700">{stats.count}</p>
+                        </div>
+                        <div className="text-center px-4 border-r border-gray-100">
+                          <p className="text-sm text-gray-400 font-bold uppercase">{language === 'ar' ? 'المتوسط' : 'Average'}</p>
+                          <p className="text-3xl font-black text-emerald-600">{stats.avg}</p>
+                        </div>
+                        <div className="flex-1 min-w-[150px]">
+                          <p className="text-sm text-gray-400 font-bold uppercase">{language === 'ar' ? 'الحالة' : 'Status'}</p>
+                          <p className={`text-xl font-black ${
+                            stats.avg < 60 || stats.avg > 230 ? 'text-red-500' :
+                            stats.avg <= 90 || stats.avg > 180 ? 'text-amber-500' :
+                            'text-emerald-500'
+                          }`}>{stats.status}</p>
+                        </div>
+                      </div>
+                      <div className="h-64 w-full">
+                        {data.length > 0 ? (
+                          <ResponsiveContainer width="100%" height="100%">
+                            <LineChart data={data} margin={{ top: 5, right: 20, bottom: 5, left: 0 }}>
+                              <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
+                              <XAxis dataKey="timeStr" hide />
+                              <YAxis domain={['auto', 'auto']} stroke="#a1a1aa" fontSize={12} tickFormatter={(val) => Math.round(val).toString()} />
+                              <Tooltip 
+                                contentStyle={{ borderRadius: '16px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
+                                itemStyle={{ fontWeight: 'bold' }}
+                                labelStyle={{ color: '#71717a', fontSize: '12px' }}
+                              />
+                              <Line type="monotone" dataKey="value" stroke="#10b981" strokeWidth={3} dot={{ r: 4, strokeWidth: 2 }} activeDot={{ r: 6 }} name={language === 'ar' ? 'سكر الدم' : 'Blood Sugar'} />
+                            </LineChart>
+                          </ResponsiveContainer>
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-gray-400 font-bold">
+                            {language === 'ar' ? 'لا توجد بيانات' : 'No Data'}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </section>
+
               {/* Daily Readings Table */}
               <section className="space-y-6">
+                {excelExport.show && (
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex flex-col sm:flex-row items-center justify-between gap-4">
+                    <div className="flex items-center gap-3">
+                      <FileSpreadsheet className="text-emerald-500 w-8 h-8" />
+                      <div>
+                        <p className="font-bold text-gray-800">
+                          {language === 'ar' ? 'تم حفظ السجلات في ملف Excel!' : 'Logs saved in Excel file!'}
+                        </p>
+                        <p className="text-sm text-gray-600 break-all">
+                          {language === 'ar' ? `الموقع: ${excelExport.path}` : `Location: ${excelExport.path}`}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button 
+                        onClick={() => {
+                          if (Capacitor.isNativePlatform()) {
+                            alert(language === 'ar' ? 'يرجى فتح تطبيق الملفات للوصول إلى المستند.' : 'Please open your Files app to view the document.');
+                          } else {
+                            alert(language === 'ar' ? 'تحقق من مجلد التنزيلات.' : 'Check your downloads folder.');
+                          }
+                        }}
+                        className="bg-emerald-500 text-white px-4 py-2 rounded-xl font-bold hover:bg-emerald-600 transition-all shadow-md whitespace-nowrap"
+                      >
+                        {language === 'ar' ? 'عرض' : 'See'}
+                      </button>
+                      <button 
+                        onClick={() => setExcelExport({ show: false, path: '' })}
+                        className="p-2 text-gray-400 hover:text-gray-600"
+                      >
+                        <X className="w-5 h-5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+                
+                {/* Unified Export Panel */}
+                <div className="neumorphic-card p-5 sm:p-6 bg-gradient-to-r from-emerald-50/40 to-teal-50/40 dark:from-slate-800/20 dark:to-emerald-950/10 border border-emerald-500/10 rounded-3xl space-y-4 my-6">
+                  <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                    <div>
+                      <h3 className="text-base font-black text-gray-800 dark:text-gray-100">
+                        {language === 'ar' ? 'مركز تصدير التقارير الطبية' : 'Medical Reports Export Center'}
+                      </h3>
+                      <p className="text-xs font-bold text-gray-500 dark:text-gray-400 mt-1">
+                        {language === 'ar' ? 'شارك تقارير قياس السكر اليومية مع طبيبك أو عائلتك بثلاث طرق سريعة' : 'Share daily sugar logs with your doctor or family in three fast ways'}
+                      </p>
+                    </div>
+                    {isExporting && (
+                      <div className="flex items-center gap-2 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-3.5 py-1.5 rounded-xl text-xs font-black animate-pulse">
+                        <Loader2 className="w-4 h-4 animate-spin animate-infinite duration-1000" />
+                        <span>{language === 'ar' ? 'جاري جلب وتصدير التقرير...' : 'Exporting report...'}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                    {/* Excel Button */}
+                    <button
+                      onClick={exportLogsToExcelManual}
+                      disabled={isExporting}
+                      className="flex items-center justify-center gap-3 bg-white dark:bg-slate-850 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/20 border border-gray-200/60 dark:border-slate-800 p-4 rounded-2xl transition-all duration-300 shadow-sm active:scale-97 cursor-pointer group disabled:opacity-50"
+                    >
+                      <div className="p-2.5 rounded-xl bg-emerald-100 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 group-hover:scale-105 transition-all">
+                        <FileSpreadsheet className="w-5 h-5" />
+                      </div>
+                      <div className="text-start">
+                        <span className="text-xs font-black text-gray-800 dark:text-gray-100 block">{language === 'ar' ? 'تصدير جدول Excel' : 'Export Excel Sheet'}</span>
+                        <span className="text-[10px] font-bold text-gray-400 block mt-0.5">{language === 'ar' ? 'ملف بيانات منظم' : 'Structured data file'}</span>
+                      </div>
+                    </button>
+
+                    {/* PDF Button */}
+                    <button
+                      onClick={exportLogsToPDFManual}
+                      disabled={isExporting}
+                      className="flex items-center justify-center gap-3 bg-white dark:bg-slate-850 hover:bg-red-50/50 dark:hover:bg-red-950/20 border border-gray-200/60 dark:border-slate-800 p-4 rounded-2xl transition-all duration-300 shadow-sm active:scale-97 cursor-pointer group disabled:opacity-50"
+                    >
+                      <div className="p-2.5 rounded-xl bg-red-100 dark:bg-red-950/40 text-red-600 dark:text-red-400 group-hover:scale-105 transition-all">
+                        <FileDown className="w-5 h-5" />
+                      </div>
+                      <div className="text-start">
+                        <span className="text-xs font-black text-gray-800 dark:text-gray-100 block">{language === 'ar' ? 'تصدير ملف PDF' : 'Export PDF Report'}</span>
+                        <span className="text-[10px] font-bold text-gray-400 block mt-0.5">{language === 'ar' ? 'تقرير جاهز للطباعة' : 'Printable medical report'}</span>
+                      </div>
+                    </button>
+
+                    {/* Photo Button */}
+                    <button
+                      onClick={exportLogsToPhotoManual}
+                      disabled={isExporting}
+                      className="flex items-center justify-center gap-3 bg-white dark:bg-slate-850 hover:bg-blue-50/50 dark:hover:bg-blue-950/20 border border-gray-200/60 dark:border-slate-800 p-4 rounded-2xl transition-all duration-300 shadow-sm active:scale-97 cursor-pointer group disabled:opacity-50"
+                    >
+                      <div className="p-2.5 rounded-xl bg-blue-100 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 group-hover:scale-105 transition-all">
+                        <ImageIcon className="w-5 h-5" />
+                      </div>
+                      <div className="text-start">
+                        <span className="text-xs font-black text-gray-800 dark:text-gray-100 block">{language === 'ar' ? 'تصدير كصورة' : 'Export as Image'}</span>
+                        <span className="text-[10px] font-bold text-gray-400 block mt-0.5">{language === 'ar' ? 'لقطة شاشة عالية الدقة' : 'High-res log snapshot'}</span>
+                      </div>
+                    </button>
+                  </div>
+
+                  {exportSuccessMessage && (
+                    <div className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-400 p-3 rounded-xl text-xs font-bold text-center flex items-center justify-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-500 animate-bounce" />
+                      <span>{exportSuccessMessage}</span>
+                    </div>
+                  )}
+                </div>
+
                 <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 px-2">
                   <h2 className="text-2xl font-black text-gray-700">{t.dailyReadings}</h2>
                   <div className="flex items-center gap-3 w-full sm:w-auto">
@@ -1653,7 +3898,7 @@ export default function App() {
                         type="date" 
                         value={logDateFilter}
                         onChange={(e) => setLogDateFilter(e.target.value)}
-                        className="w-full sm:w-auto py-2 px-4 rounded-xl neumorphic-inset border-none outline-none text-sm font-bold text-gray-600"
+                        className="w-full sm:w-auto py-2 px-4 rounded-xl neumorphic-inset border-none outline-none text-sm font-bold text-gray-600 dark:text-gray-200"
                       />
                       {logDateFilter && (
                         <button 
@@ -1673,6 +3918,48 @@ export default function App() {
                     </button>
                   </div>
                 </div>
+
+                {/* High/Low Stats Summary */}
+                <div className="grid grid-cols-2 gap-4 px-2 mt-4">
+                  <div className="neumorphic-card p-4 text-center rounded-2xl flex flex-col items-center justify-center bg-red-50/50 dark:bg-red-900/10 border border-red-100 dark:border-red-900/30">
+                    <p className="text-xs font-black uppercase tracking-widest text-red-500 mb-1">{language === 'ar' ? 'حالات الارتفاع' : 'High Sugar'}</p>
+                    <p className="text-3xl font-black text-red-600">
+                      {dailyReadings.reduce((count, r) => {
+                        const values = [r.beforeBreakfast, r.afterBreakfast2h, r.beforeLunch, r.afterLunch2h, r.beforeDinner, r.afterDinner2h, r.beforeBed, r.duringSleep, ...(r.extraReadings?.map(ex => ex.mgdl) || [])].filter(v => v !== '');
+                        return count + values.filter(v => Number(v) >= highSugarThreshold).length;
+                      }, 0)}
+                    </p>
+                    <p className="text-[10px] text-red-400 font-bold mt-1">{language === 'ar' ? `قراءة ≥ ${highSugarThreshold}` : `readings ≥ ${highSugarThreshold}`}</p>
+                  </div>
+                  <div className="neumorphic-card p-4 text-center rounded-2xl flex flex-col items-center justify-center bg-blue-50/50 dark:bg-blue-900/10 border border-blue-100 dark:border-blue-900/30">
+                    <p className="text-xs font-black uppercase tracking-widest text-blue-500 mb-1">{language === 'ar' ? 'حالات الانخفاض' : 'Low Sugar'}</p>
+                    <p className="text-3xl font-black text-blue-600">
+                      {dailyReadings.reduce((count, r) => {
+                        const values = [r.beforeBreakfast, r.afterBreakfast2h, r.beforeLunch, r.afterLunch2h, r.beforeDinner, r.afterDinner2h, r.beforeBed, r.duringSleep, ...(r.extraReadings?.map(ex => ex.mgdl) || [])].filter(v => v !== '');
+                        return count + values.filter(v => Number(v) <= lowSugarThreshold).length;
+                      }, 0)}
+                    </p>
+                    <p className="text-[10px] text-blue-400 font-bold mt-1">{language === 'ar' ? `قراءة ≤ ${lowSugarThreshold}` : `readings ≤ ${lowSugarThreshold}`}</p>
+                  </div>
+                </div>
+
+                {dailyReadings.length > 0 && (
+                  <div className="flex flex-wrap gap-2 px-2 mt-2">
+                    {Array.from(new Set(dailyReadings.map(r => r.date))).sort((a: any, b: any) => new Date(b).getTime() - new Date(a).getTime()).map(dateStr => (
+                      <button
+                        key={dateStr}
+                        onClick={() => setLogDateFilter(dateStr)}
+                        className={`text-xs font-bold px-3 py-1.5 rounded-full transition-all border shadow-sm ${
+                          logDateFilter === dateStr 
+                            ? 'bg-emerald-500 text-white border-emerald-500' 
+                            : 'bg-emerald-50 text-emerald-600 border-emerald-200 hover:bg-emerald-100'
+                        }`}
+                      >
+                        {dateStr}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 <div className="overflow-x-auto pb-4">
                   <div className="min-w-[1200px] neumorphic-card overflow-hidden">
@@ -1696,16 +3983,13 @@ export default function App() {
                         {dailyReadings
                           .filter(r => {
                             if (!logDateFilter) return true;
-                            // Basic date string matching for simplicity, 
-                            // assuming reading.date is in a format that can be compared or partially matched
-                            return r.date.includes(logDateFilter.split('-').reverse().join('/')) || 
-                                   r.date.includes(logDateFilter);
+                            return r.date === logDateFilter;
                           })
                           .map((reading) => (
                           <tr key={reading.id} className="border-b border-gray-100 hover:bg-gray-50 transition-colors">
                             <td className="p-2 border-r border-gray-100 font-bold text-gray-600">
                               <input 
-                                type="text" 
+                                type="date" 
                                 value={reading.date}
                                 onChange={(e) => updateDailyReading(reading.id, 'date', e.target.value)}
                                 className="w-full bg-transparent text-center outline-none focus:bg-white focus:shadow-inner rounded py-1"
@@ -1714,17 +3998,41 @@ export default function App() {
                             {[
                               'beforeBreakfast', 'afterBreakfast2h', 'beforeLunch', 'afterLunch2h',
                               'beforeDinner', 'afterDinner2h', 'beforeBed', 'duringSleep'
-                            ].map((field) => (
-                              <td key={field} className="p-2 border-r border-gray-100">
-                                <input 
-                                  type="text" 
-                                  value={reading[field as keyof DailyReading]}
-                                  onChange={(e) => updateDailyReading(reading.id, field as keyof DailyReading, e.target.value)}
-                                  className="w-full bg-transparent text-center outline-none focus:bg-white focus:shadow-inner rounded py-1"
-                                  placeholder="-"
-                                />
-                              </td>
-                            ))}
+                            ].map((field) => {
+                              const extraForCell = reading.extraReadings?.filter(ex => getIntervalKey(ex.time) === field).sort((a,b) => a.time.localeCompare(b.time));
+                              return (
+                                <td key={field} className="p-2 border-r border-gray-100 align-top min-w-[100px]">
+                                  <input 
+                                    type="number" 
+                                    value={reading[field as keyof DailyReading]}
+                                    onChange={(e) => updateDailyReading(reading.id, field as keyof DailyReading, e.target.value)}
+                                    className="w-full bg-transparent text-center outline-none focus:bg-white focus:shadow-inner rounded py-1 font-bold text-gray-700"
+                                    placeholder="-"
+                                  />
+                                  {extraForCell && extraForCell.length > 0 && (
+                                    <div className="flex flex-col gap-1.5 mt-2 border-t border-gray-100 pt-2">
+                                      {extraForCell.map(ex => (
+                                        <div key={ex.id} className="bg-emerald-50 text-emerald-800 text-[10px] rounded-md p-1.5 flex flex-col gap-1 text-left shadow-sm border border-emerald-100/50">
+                                          <div className="flex justify-between items-center">
+                                            <span className="font-black bg-emerald-200/50 px-1 rounded text-[9px]">{ex.time}</span>
+                                            <button onClick={() => deleteExtraReading(reading.id, ex.id)} className="text-red-400 hover:text-red-600 transition-colors">
+                                              <X className="w-3 h-3" />
+                                            </button>
+                                          </div>
+                                          <span className="font-medium text-[9px] leading-tight text-emerald-600 line-clamp-2" title={ex.label}>{ex.label}</span>
+                                          <input 
+                                            type="number" 
+                                            value={ex.mgdl}
+                                            onChange={(e) => updateExtraReading(reading.id, ex.id, e.target.value)}
+                                            className="w-full bg-white text-center outline-none focus:shadow-inner rounded py-1 font-black text-gray-700 mt-0.5 border border-transparent focus:border-emerald-200 transition-all"
+                                          />
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </td>
+                              );
+                            })}
                             <td className="p-2 border-r border-gray-100">
                               <input 
                                 type="text" 
@@ -1765,6 +4073,7 @@ export default function App() {
                   {history
                     .filter(entry => {
                       if (!logDateFilter) return true;
+                      if (entry.date.includes('T')) return getLocalYMD(new Date(entry.date)) === logDateFilter;
                       return entry.date.includes(logDateFilter.split('-').reverse().join('/')) || 
                              entry.date.includes(logDateFilter);
                     })
@@ -1782,7 +4091,9 @@ export default function App() {
                         </div>
                         <div className="flex-1">
                           <p className="text-lg font-black text-gray-800">{entry.carbs} {t.grams}</p>
-                          <p className="text-xs text-gray-400 font-medium">{entry.date}</p>
+                          <p className="text-xs text-gray-400 font-medium">
+                            {entry.date.includes('T') ? new Date(entry.date).toLocaleString(language === 'ar' ? 'ar-EG' : 'en-US') : entry.date}
+                          </p>
                           <div className="flex flex-wrap gap-1 mt-2">
                             {entry.items?.map((item, i) => (
                               <span key={i} className="text-[10px] bg-gray-100 text-gray-500 px-2 py-0.5 rounded-full">{item.name}</span>
@@ -1887,7 +4198,7 @@ export default function App() {
                      value={allergies}
                      onChange={(e) => {
                        setAllergies(e.target.value);
-                       localStorage.setItem('hero_allergies', e.target.value);
+                       secureStorage.setItem('hero_allergies', e.target.value);
                      }}
                      className="w-full p-4 neumorphic-inset rounded-2xl text-sm font-bold min-h-[100px] outline-none border-none bg-gray-50/50"
                      placeholder="..."
@@ -1915,7 +4226,7 @@ export default function App() {
                         onChange={(e) => {
                           const v = e.target.value ? Number(e.target.value) : '';
                           setUserAge(v);
-                          localStorage.setItem('hero_age', v.toString());
+                          secureStorage.setItem('hero_age', v.toString());
                         }}
                         className="w-full p-4 neumorphic-inset rounded-2xl text-lg font-black text-center text-emerald-600 outline-none bg-gray-50/50"
                         placeholder="--"
@@ -1932,7 +4243,7 @@ export default function App() {
                         onChange={(e) => {
                           const v = e.target.value ? Number(e.target.value) : '';
                           setUserWeight(v);
-                          localStorage.setItem('hero_weight', v.toString());
+                          secureStorage.setItem('hero_weight', v.toString());
                         }}
                         className="w-full p-4 neumorphic-inset rounded-2xl text-lg font-black text-center text-emerald-600 outline-none bg-gray-50/50"
                         placeholder="--"
@@ -1949,7 +4260,7 @@ export default function App() {
                         onChange={(e) => {
                           const v = e.target.value ? Number(e.target.value) : '';
                           setMaxDailyDose(v);
-                          localStorage.setItem('hero_max_dose', v.toString());
+                          secureStorage.setItem('hero_max_dose', v.toString());
                         }}
                         className="w-full p-4 neumorphic-inset rounded-2xl text-lg font-black text-center text-emerald-600 outline-none bg-gray-50/50"
                         placeholder="--"
@@ -1987,6 +4298,18 @@ export default function App() {
             </motion.div>
           )}
 
+          {activeTab === 'devices' && (
+            <motion.div 
+              key="devices"
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+              className="space-y-6 pb-24"
+            >
+              <IsensDeviceConnector language={language} onImportReadings={handleImportIsensReadings} />
+            </motion.div>
+          )}
+
           {activeTab === 'hero' && (
             <motion.div 
               key="hero"
@@ -2005,7 +4328,7 @@ export default function App() {
                   </div>
                   <h2 className="text-3xl font-black">{language === 'ar' ? `كلمة لك يا ${userName}` : `A word for you, ${userName}`}</h2>
                   <p className="text-emerald-50 text-xl leading-relaxed italic font-medium">
-                    "{ENCOURAGEMENTS[Math.floor(Math.random() * ENCOURAGEMENTS.length)]}"
+                    "{HERO_CONTENT.encouragements[language === 'ar' ? 'ar' : 'en'][Math.floor(Math.random() * HERO_CONTENT.encouragements[language === 'ar' ? 'ar' : 'en'].length)]}"
                   </p>
                 </div>
               </div>
@@ -2019,12 +4342,15 @@ export default function App() {
                   <span>{language === 'ar' ? 'نصائح البطل اليومية' : 'Daily Hero Advices'}</span>
                 </h3>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  {ADVICES.map((advice, idx) => (
+                  {HERO_CONTENT.advices.map((advice, idx) => (
                     <div key={idx} className="neumorphic-card p-6 flex items-start gap-4 hover:scale-[1.02] transition-transform">
                       <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center flex-shrink-0 mt-1 shadow-sm">
                         <CheckCircle2 className="w-6 h-6" />
                       </div>
-                      <p className="text-gray-600 font-bold leading-relaxed text-sm sm:text-base">{advice}</p>
+                      <div className="space-y-1">
+                        <p className="font-black text-slate-800 text-base">{advice[language === 'ar' ? 'ar' : 'en'].title}</p>
+                        <p className="text-gray-600 font-medium leading-relaxed text-sm sm:text-base">{advice[language === 'ar' ? 'ar' : 'en'].text}</p>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -2072,13 +4398,94 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Emergency Profile Section */}
-              <section className="space-y-6">
+              {/* Settings Tabs */}
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 p-1.5 bg-gray-100 rounded-2xl mb-4">
+                <button
+                  onClick={() => setSettingsTab('general')}
+                  className={`py-2.5 px-2 rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-wider transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 ${settingsTab === 'general' ? 'bg-white text-emerald-600 shadow-sm font-black' : 'text-gray-500 hover:text-gray-800'}`}
+                >
+                  <User className="w-4 h-4" />
+                  <span className="text-center">{language === 'ar' ? 'الملف الطبي' : 'Medical File'}</span>
+                </button>
+                <button
+                  onClick={() => setSettingsTab('hotSettings')}
+                  className={`py-2.5 px-2 rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-wider transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 ${settingsTab === 'hotSettings' ? 'bg-white text-emerald-600 shadow-sm font-black' : 'text-gray-500 hover:text-gray-800'}`}
+                >
+                  <Flame className="w-4 h-4" />
+                  <span className="text-center">{language === 'ar' ? 'التحكم السريع' : 'Hot Settings'}</span>
+                </button>
+                <button
+                  onClick={() => setSettingsTab('doctorSettings')}
+                  className={`py-2.5 px-2 rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-wider transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 ${settingsTab === 'doctorSettings' ? 'bg-white text-emerald-600 shadow-sm font-black' : 'text-gray-500 hover:text-gray-800'}`}
+                >
+                  <LifeBuoy className="w-4 h-4" />
+                  <span className="text-center">{language === 'ar' ? 'خطة الطبيب' : 'Doctor Plan'}</span>
+                </button>
+                <button
+                  onClick={() => setSettingsTab('api')}
+                  className={`py-2.5 px-2 rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-wider transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 ${settingsTab === 'api' ? 'bg-white text-emerald-600 shadow-sm font-black' : 'text-gray-500 hover:text-gray-800'}`}
+                >
+                  <Activity className="w-4 h-4" />
+                  <span className="text-center">{language === 'ar' ? 'ربط الـ API' : 'API Keys'}</span>
+                </button>
+                <button
+                  onClick={() => setSettingsTab('flowMap')}
+                  className={`py-2.5 px-2 rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-wider transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 ${settingsTab === 'flowMap' ? 'bg-white text-emerald-600 shadow-sm font-black' : 'text-gray-500 hover:text-gray-800'}`}
+                >
+                  <Cpu className="w-4 h-4" />
+                  <span className="text-center">{language === 'ar' ? 'خارطة التدفق' : 'Flow Map'}</span>
+                </button>
+              </div>
+
+               {settingsTab === 'general' ? (
+                <div className="space-y-8 animate-fadeIn">
+                  {/* Emergency Profile Section */}
+                  <section className="space-y-6">
                 <div className="flex items-center justify-between border-b border-gray-100 pb-2">
                   <h3 className="text-sm font-black text-gray-400 uppercase tracking-widest flex items-center gap-2">
                     <LifeBuoy className="w-4 h-4 text-red-500" />
                     {language === 'ar' ? 'ملف الطوارئ والأمان' : 'Emergency & Safety Profile'}
                   </h3>
+                </div>
+
+                {/* Gender Selector in Settings */}
+                <div className="space-y-2">
+                  <label className="text-[11px] font-black text-gray-500 uppercase flex items-center gap-2 px-2">
+                    <User size={12} className="text-emerald-500" />
+                    {language === 'ar' ? 'الجنس' : 'Gender'}
+                  </label>
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUserGender('male');
+                        secureStorage.setItem('hero_gender', 'male');
+                      }}
+                      className={`py-3 px-4 rounded-2xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                        userGender === 'male'
+                          ? 'bg-blue-500 text-white shadow-md'
+                          : 'bg-gray-100 dark:bg-slate-800 text-gray-600 dark:text-gray-300'
+                      }`}
+                    >
+                      <span>👦</span>
+                      <span>{language === 'ar' ? 'ذكر (بطل 👦)' : 'Male (Boy)'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUserGender('female');
+                        secureStorage.setItem('hero_gender', 'female');
+                      }}
+                      className={`py-3 px-4 rounded-2xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                        userGender === 'female'
+                          ? 'bg-pink-500 text-white shadow-md'
+                          : 'bg-gray-100 dark:bg-slate-800 text-gray-600 dark:text-gray-300'
+                      }`}
+                    >
+                      <span>👧</span>
+                      <span>{language === 'ar' ? 'أنثى (بطلة 👧)' : 'Female (Girl)'}</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
@@ -2093,9 +4500,9 @@ export default function App() {
                       onChange={(e) => {
                         const val = e.target.value ? Number(e.target.value) : '';
                         setUserAge(val);
-                        localStorage.setItem('hero_age', val.toString());
+                        secureStorage.setItem('hero_age', val.toString());
                       }}
-                      className="w-full p-4 rounded-2xl neumorphic-inset border-none outline-none text-lg font-bold text-center text-gray-700"
+                      className="w-full p-4 rounded-2xl neumorphic-inset border-none outline-none text-lg font-bold text-center text-gray-700 dark:text-gray-100"
                       placeholder="--"
                     />
                   </div>
@@ -2110,28 +4517,78 @@ export default function App() {
                       onChange={(e) => {
                         const val = e.target.value ? Number(e.target.value) : '';
                         setUserWeight(val);
-                        localStorage.setItem('hero_weight', val.toString());
+                        secureStorage.setItem('hero_weight', val.toString());
                       }}
                       className="w-full p-4 rounded-2xl neumorphic-inset border-none outline-none text-lg font-bold text-center text-gray-700"
                       placeholder="--"
                     />
                   </div>
-                  <div className="space-y-2">
+                  <div className="space-y-2 col-span-1 sm:col-span-2">
                     <label className="text-[11px] font-black text-gray-500 uppercase flex items-center gap-2 px-2">
                       <Target size={12} className="text-emerald-500" />
-                      {language === 'ar' ? 'الحد اليومي' : 'Daily Limit'}
+                      {language === 'ar' ? 'الجرعة اليومية القصوى المحددة (وحدة أنسولين)' : 'Max Daily Insulin Limit (Units)'}
                     </label>
                     <input 
                       type="number" 
                       value={maxDailyDose}
                       onChange={(e) => {
-                        const val = e.target.value ? Number(e.target.value) : '';
+                        const val = e.target.value !== '' ? Number(e.target.value) : '';
                         setMaxDailyDose(val);
-                        localStorage.setItem('hero_max_dose', val.toString());
+                        if (val !== '') secureStorage.setItem('hero_max_dose', val.toString());
                       }}
-                      className="w-full p-4 rounded-2xl neumorphic-inset border-none outline-none text-lg font-bold text-center text-gray-700"
-                      placeholder="--"
+                      className="w-full p-4 rounded-2xl neumorphic-inset border-none outline-none text-lg font-bold text-center text-gray-700 dark:text-gray-100"
+                      placeholder="40"
                     />
+                  </div>
+
+                  {/* Per-Meal I:C Ratio Settings */}
+                  <div className="space-y-3 col-span-1 sm:col-span-2 pt-2 border-t border-gray-100 dark:border-slate-800">
+                    <label className="text-[11px] font-black text-gray-500 uppercase flex items-center gap-2 px-2">
+                      <Target size={12} className="text-emerald-500" />
+                      {language === 'ar' ? 'معامل الكربوهيدرات لكل وجبة (جرام لكل وحدة أنسولين)' : 'Carb Ratio Per Meal (Grams per Unit)'}
+                    </label>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-black text-gray-600 dark:text-gray-300 block text-center">الإفطار 🌅</span>
+                        <input
+                          type="number"
+                          value={breakfastIc}
+                          onChange={(e) => updateMealIc('breakfast', Number(e.target.value))}
+                          className="w-full p-3 rounded-xl neumorphic-inset border-none outline-none text-base font-bold text-center text-emerald-600 dark:text-emerald-400"
+                          placeholder="15"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-black text-gray-600 dark:text-gray-300 block text-center">الغداء ☀️</span>
+                        <input
+                          type="number"
+                          value={lunchIc}
+                          onChange={(e) => updateMealIc('lunch', Number(e.target.value))}
+                          className="w-full p-3 rounded-xl neumorphic-inset border-none outline-none text-base font-bold text-center text-emerald-600 dark:text-emerald-400"
+                          placeholder="18"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-black text-gray-600 dark:text-gray-300 block text-center">العشاء 🌙</span>
+                        <input
+                          type="number"
+                          value={dinnerIc}
+                          onChange={(e) => updateMealIc('dinner', Number(e.target.value))}
+                          className="w-full p-3 rounded-xl neumorphic-inset border-none outline-none text-base font-bold text-center text-emerald-600 dark:text-emerald-400"
+                          placeholder="12"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-black text-gray-600 dark:text-gray-300 block text-center">سناك 🍎</span>
+                        <input
+                          type="number"
+                          value={snackIc}
+                          onChange={(e) => updateMealIc('snack', Number(e.target.value))}
+                          className="w-full p-3 rounded-xl neumorphic-inset border-none outline-none text-base font-bold text-center text-emerald-600 dark:text-emerald-400"
+                          placeholder="20"
+                        />
+                      </div>
+                    </div>
                   </div>
                   
                   <div className="space-y-3 col-span-1 sm:col-span-2">
@@ -2159,7 +4616,7 @@ export default function App() {
                               const newPhones = [...emergencyPhones];
                               newPhones[idx] = e.target.value;
                               setEmergencyPhones(newPhones);
-                              localStorage.setItem('hero_emergency_phone', JSON.stringify(newPhones));
+                              secureStorage.setItem('hero_emergency_phone', JSON.stringify(newPhones));
                             }}
                             className="w-full p-4 rounded-2xl neumorphic-inset border-none outline-none text-base font-bold pr-12 text-center text-gray-700"
                             placeholder="000 000 000"
@@ -2168,7 +4625,7 @@ export default function App() {
                             onClick={() => {
                               const newPhones = emergencyPhones.filter((_, i) => i !== idx);
                               setEmergencyPhones(newPhones);
-                              localStorage.setItem('hero_emergency_phone', JSON.stringify(newPhones));
+                              secureStorage.setItem('hero_emergency_phone', JSON.stringify(newPhones));
                             }}
                             className="absolute right-3 top-1/2 -translate-y-1/2 p-2 text-red-400 hover:text-red-500 transition-colors bg-white/50 rounded-lg backdrop-blur-sm"
                           >
@@ -2197,7 +4654,7 @@ export default function App() {
                     value={allergies}
                     onChange={(e) => {
                       setAllergies(e.target.value);
-                      localStorage.setItem('hero_allergies', e.target.value);
+                      secureStorage.setItem('hero_allergies', e.target.value);
                     }}
                     placeholder={language === 'ar' ? 'اكتب أي حساسيات هنا...' : 'List any allergies here...'}
                     className="w-full p-5 rounded-3xl neumorphic-inset border-none outline-none text-base font-medium min-h-[120px] text-gray-700 leading-relaxed"
@@ -2228,6 +4685,55 @@ export default function App() {
                       <p className="text-sm">{languages[code].nativeName}</p>
                     </button>
                   ))}
+                </div>
+              </section>
+
+              {/* App Scale Section */}
+              <section className="space-y-4">
+                <h3 className="text-sm font-black text-gray-400 uppercase tracking-widest flex items-center gap-2">
+                  <Scale className="w-4 h-4 text-emerald-500" />
+                  {language === 'ar' ? 'حجم التطبيق والمقاس' : 'App Scale & Font Size'}
+                </h3>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {[
+                    { id: 'compact', labelEn: 'Compact', labelAr: 'مدمج (صغير)', size: '14px' },
+                    { id: 'normal', labelEn: 'Normal', labelAr: 'طبيعي', size: '16px' },
+                    { id: 'cozy', labelEn: 'Cozy', labelAr: 'مريح (متوسط)', size: '18px' },
+                    { id: 'large', labelEn: 'Large', labelAr: 'كبير', size: '20px' }
+                  ].map((s) => (
+                    <button
+                      key={s.id}
+                      onClick={() => setAppScale(s.id as any)}
+                      className={`p-3 rounded-2xl text-center transition-all flex flex-col items-center justify-center border-2 ${appScale === s.id ? 'bg-emerald-100 text-emerald-600 font-black border-emerald-500' : 'bg-gray-50 border-transparent hover:bg-gray-100'}`}
+                    >
+                      <p className="text-sm font-bold">{language === 'ar' ? s.labelAr : s.labelEn}</p>
+                      <p className="text-[10px] opacity-70 mt-1">{s.size}</p>
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              {/* App Theme Section */}
+              <section className="space-y-4">
+                <h3 className="text-sm font-black text-gray-400 uppercase tracking-widest flex items-center gap-2">
+                  {darkMode ? <Moon className="w-4 h-4 text-emerald-400" /> : <Sun className="w-4 h-4 text-amber-500" />}
+                  {language === 'ar' ? 'مظهر التطبيق' : 'App Theme'}
+                </h3>
+                <div className="grid grid-cols-2 gap-4">
+                  <button
+                    onClick={() => setDarkMode(false)}
+                    className={`p-4 rounded-2xl flex items-center justify-center gap-3 transition-all border-2 ${!darkMode ? 'bg-emerald-100 text-emerald-600 font-black border-emerald-500' : 'bg-gray-50 border-transparent text-gray-400 hover:bg-gray-100'}`}
+                  >
+                    <Sun className="w-5 h-5 shrink-0 text-amber-500" />
+                    <span className="font-bold text-sm">{language === 'ar' ? 'مضيء' : 'Light'}</span>
+                  </button>
+                  <button
+                    onClick={() => setDarkMode(true)}
+                    className={`p-4 rounded-2xl flex items-center justify-center gap-3 transition-all border-2 ${darkMode ? 'bg-emerald-100 text-emerald-600 font-black border-emerald-500' : 'bg-gray-50 border-transparent text-gray-400 hover:bg-gray-100'}`}
+                  >
+                    <Moon className="w-5 h-5 shrink-0 text-indigo-400" />
+                    <span className="font-bold text-sm">{language === 'ar' ? 'داكن' : 'Dark'}</span>
+                  </button>
                 </div>
               </section>
 
@@ -2263,6 +4769,33 @@ export default function App() {
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <button 
+                    onClick={handleDriveBackup}
+                    disabled={isDriveSyncing}
+                    className="p-4 rounded-2xl bg-white border-2 border-gray-100 hover:border-blue-500 transition-all flex items-center gap-4 disabled:opacity-50"
+                  >
+                    <div className="p-3 bg-blue-100 rounded-xl text-blue-600">
+                      <Cloud className={`w-6 h-6 ${isDriveSyncing ? 'animate-pulse' : ''}`} />
+                    </div>
+                    <div className="text-left">
+                      <p className="font-bold text-gray-800">{language === 'ar' ? 'حفظ على جوجل درايف' : 'Save to Drive'}</p>
+                      <p className="text-[10px] text-gray-400 uppercase font-black">Cloud Sync</p>
+                    </div>
+                  </button>
+                  <button 
+                    onClick={handleDriveRestore}
+                    disabled={isDriveSyncing}
+                    className="p-4 rounded-2xl bg-white border-2 border-gray-100 hover:border-blue-500 transition-all flex items-center gap-4 disabled:opacity-50"
+                  >
+                    <div className="p-3 bg-blue-100 rounded-xl text-blue-600">
+                      <Download className={`w-6 h-6 ${isDriveSyncing ? 'animate-pulse' : ''}`} />
+                    </div>
+                    <div className="text-left">
+                      <p className="font-bold text-gray-800">{language === 'ar' ? 'استعادة من درايف' : 'Load from Drive'}</p>
+                      <p className="text-[10px] text-gray-400 uppercase font-black">Cloud Sync</p>
+                    </div>
+                  </button>
+
+                  <button 
                     onClick={handleExportLocal}
                     className="p-4 rounded-2xl bg-white border-2 border-gray-100 hover:border-emerald-500 transition-all flex items-center gap-4"
                   >
@@ -2288,20 +4821,6 @@ export default function App() {
                   </button>
 
                   <input type="file" ref={importInputRef} onChange={handleImportLocal} className="hidden" accept="application/json" />
-                  
-                  <button 
-                    onClick={() => pdfInputRef.current?.click()}
-                    className="p-4 rounded-2xl bg-white border-2 border-gray-100 hover:border-emerald-500 transition-all flex items-center gap-4"
-                  >
-                    <div className="p-3 bg-amber-100 rounded-xl text-amber-600">
-                      {isPdfLoading ? <Loader2 className="w-6 h-6 animate-spin" /> : <FileUp className="w-6 h-6" />}
-                    </div>
-                    <div className="text-left">
-                      <p className="font-bold text-gray-800">{language === 'ar' ? 'تحميل PDF' : 'Upload PDF'}</p>
-                      <p className="text-[10px] text-gray-400 uppercase font-black">Food List</p>
-                    </div>
-                  </button>
-                  <input type="file" ref={pdfInputRef} onChange={handlePdfUpload} className="hidden" accept="application/pdf" />
 
                   <button 
                     onClick={() => {
@@ -2320,8 +4839,432 @@ export default function App() {
                   </button>
                 </div>
               </section>
-            </motion.div>
-          </div>
+
+              {/* Automatic Background Backups Section */}
+              <section className="space-y-4 pt-4 border-t border-gray-100 text-start" dir={isRtl ? 'rtl' : 'ltr'}>
+                <div className="flex justify-between items-center border-b border-gray-100 pb-2">
+                  <h3 className="text-sm font-black text-gray-400 uppercase tracking-widest flex items-center gap-2">
+                    <Database className="w-4 h-4 text-emerald-500" />
+                    {language === 'ar' ? 'النسخ الاحتياطي التلقائي (الخلفية)' : 'Automatic Background Backups'}
+                  </h3>
+                  {autoBackups.length > 0 && (
+                    <button
+                      onClick={clearAllAutoBackups}
+                      className="text-xs font-bold text-red-500 hover:text-red-700 transition-colors flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {language === 'ar' ? 'حذف جميع النسخ' : 'Delete All Backups'}
+                    </button>
+                  )}
+                </div>
+                <p className="text-xs text-gray-400 leading-relaxed">
+                  {language === 'ar' 
+                    ? 'يتم تلقائياً حفظ نسخة احتياطية محلية آمنة لبياناتك في الخلفية في كل مرة تضيف فيها سجلاً يومياً جديداً لضمان عدم فقدان البيانات.' 
+                    : 'A secure, offline local backup of your JSON log data is automatically created in the background every time you add a new daily record, ensuring zero data loss.'}
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => triggerAutoBackup('manual')}
+                    className="px-4 py-2 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded-xl text-xs font-black transition-colors flex items-center gap-2"
+                  >
+                    <Plus className="w-4 h-4" />
+                    {language === 'ar' ? 'إنشاء نسخة احتياطية الآن' : 'Create Backup Now'}
+                  </button>
+                </div>
+
+                <div className="space-y-2 mt-3">
+                  {autoBackups.length === 0 ? (
+                    <div className="p-6 text-center border-2 border-dashed border-gray-100 rounded-2xl text-xs text-gray-400 font-bold italic">
+                      {language === 'ar' 
+                        ? 'لا توجد نسخ احتياطية تلقائية محفوظة بعد. سيتم إنشاء نسخة تلقائياً عند إضافة سجل جديد.' 
+                        : 'No automatic backups saved yet. One will be created automatically when you add a new record.'}
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-gray-100 bg-gray-50/50 rounded-2xl border border-gray-100 overflow-hidden max-h-[220px] overflow-y-auto">
+                      {autoBackups.map((backup) => (
+                        <div key={backup.id} className="p-3.5 flex items-center justify-between gap-4 text-xs hover:bg-gray-50 transition-colors">
+                          <div className="flex-1 space-y-0.5 text-left" dir={isRtl ? 'rtl' : 'ltr'}>
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-gray-700">{backup.dateStr}</span>
+                              <span className="px-1.5 py-0.5 text-[9px] font-black bg-emerald-100 text-emerald-800 rounded">
+                                {backup.dailyReadingsCount} {language === 'ar' ? 'سجلات' : 'records'}
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-gray-400 font-bold">{backup.reason}</p>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <button
+                              onClick={() => restoreAutoBackup(backup)}
+                              className="p-2 text-emerald-600 hover:bg-emerald-100 rounded-lg transition-colors flex items-center gap-1 font-bold text-[11px]"
+                              title={language === 'ar' ? 'استعادة هذه النسخة' : 'Restore this backup'}
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span className="hidden sm:inline">{language === 'ar' ? 'استعادة' : 'Restore'}</span>
+                            </button>
+                            <button
+                              onClick={() => deleteAutoBackup(backup.id)}
+                              className="p-2 text-red-500 hover:bg-red-100 rounded-lg transition-colors flex items-center gap-1 font-bold text-[11px]"
+                              title={language === 'ar' ? 'حذف' : 'Delete'}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </section>
+            </div>
+          ) : settingsTab === 'hotSettings' ? (
+            <div className="space-y-6 animate-fadeIn text-start" dir={isRtl ? 'rtl' : 'ltr'}>
+              {/* Blood Sugar targets & ISF */}
+              <div className="bg-white/40 dark:bg-slate-800/20 p-6 rounded-3xl border border-gray-100 dark:border-slate-800 space-y-6">
+                <h3 className="text-lg font-black text-gray-800 dark:text-gray-100 flex items-center gap-2 border-b border-gray-100 dark:border-slate-800 pb-2">
+                  <Target className="w-5 h-5 text-emerald-500" />
+                  {language === 'ar' ? 'أهداف السكر والمعاملات السريعة' : 'Blood Sugar Targets & Factors'}
+                </h3>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {/* Target Low */}
+                  <div className="space-y-2">
+                    <label className="text-xs font-black text-gray-500 uppercase px-1 block">
+                      {language === 'ar' ? 'الحد الأدنى المستهدف (مجم)' : 'Target Low Threshold (mg/dL)'}
+                    </label>
+                    <input 
+                      type="number"
+                      value={lowSugarThreshold}
+                      onChange={(e) => {
+                        const val = e.target.value ? Number(e.target.value) : 70;
+                        setLowSugarThreshold(val);
+                        secureStorage.setItem('hero_low_threshold', val.toString());
+                      }}
+                      className="w-full p-3 rounded-2xl bg-gray-50 dark:bg-slate-900 border-none outline-none text-base font-bold text-center text-gray-700 dark:text-gray-200"
+                    />
+                  </div>
+
+                  {/* Target High */}
+                  <div className="space-y-2">
+                    <label className="text-xs font-black text-gray-500 uppercase px-1 block">
+                      {language === 'ar' ? 'الحد الأقصى المستهدف (مجم)' : 'Target High Threshold (mg/dL)'}
+                    </label>
+                    <input 
+                      type="number"
+                      value={highSugarThreshold}
+                      onChange={(e) => {
+                        const val = e.target.value ? Number(e.target.value) : 230;
+                        setHighSugarThreshold(val);
+                        secureStorage.setItem('hero_high_threshold', val.toString());
+                      }}
+                      className="w-full p-3 rounded-2xl bg-gray-50 dark:bg-slate-900 border-none outline-none text-base font-bold text-center text-gray-700 dark:text-gray-200"
+                    />
+                  </div>
+
+                  {/* ISF Correction Factor */}
+                  <div className="space-y-2 sm:col-span-2">
+                    <label className="text-xs font-black text-gray-500 uppercase px-1 block">
+                      {language === 'ar' ? 'معامل حساسية الأنسولين (ISF) - (مجم لكل وحدة)' : 'Insulin Sensitivity Factor (ISF) - (mg/dL per unit)'}
+                    </label>
+                    <input 
+                      type="number"
+                      value={isfFactor}
+                      onChange={(e) => {
+                        const val = e.target.value ? Number(e.target.value) : 50;
+                        setIsfFactor(val);
+                        secureStorage.setItem('hero_isf_factor', val.toString());
+                      }}
+                      className="w-full p-3 rounded-2xl bg-gray-50 dark:bg-slate-900 border-none outline-none text-base font-bold text-center text-gray-700 dark:text-gray-200"
+                    />
+                    <p className="text-[10px] text-gray-400 font-bold px-1 mt-1 leading-relaxed">
+                      {language === 'ar' 
+                        ? 'يمثل كمية هبوط السكر التي تسببها وحدة واحدة من الأنسولين سريع المفعول لضبط الجرعات التصحيحية.'
+                        : 'Represents how much blood sugar drops from 1 unit of fast-acting insulin.'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Notifications and Reminders */}
+              <div className="bg-white/40 dark:bg-slate-800/20 p-6 rounded-3xl border border-gray-100 dark:border-slate-800 space-y-6">
+                <h3 className="text-lg font-black text-gray-800 dark:text-gray-100 flex items-center gap-2 border-b border-gray-100 dark:border-slate-800 pb-2">
+                  <Bell className="w-5 h-5 text-emerald-500" />
+                  {language === 'ar' ? 'التنبيهات ومواعيد التذكير' : 'Notifications & Reminders'}
+                </h3>
+
+                <div className="space-y-4">
+                  {/* Lantos Time */}
+                  <div className="space-y-2">
+                    <label className="text-xs font-black text-gray-500 uppercase px-1 block">
+                      {language === 'ar' ? 'موعد جرعة لانتوس/ديجلوديك اليومية' : 'Daily Basal (Lantus) Injection Time'}
+                    </label>
+                    <input 
+                      type="time"
+                      value={degludecTime}
+                      onChange={(e) => setDegludecTime(e.target.value)}
+                      className="w-full p-3 rounded-2xl bg-gray-50 dark:bg-slate-900 border-none outline-none text-base font-bold text-center text-gray-700 dark:text-gray-200"
+                    />
+                  </div>
+
+                  {/* Notification gap */}
+                  <div className="space-y-2">
+                    <label className="text-xs font-black text-gray-500 uppercase px-1 block">
+                      {language === 'ar' ? 'المدة الزمنية للتذكير بفحص السكر بعد الجرعة (بالدقائق)' : 'Time Gap for Glucose Check Reminder (minutes)'}
+                    </label>
+                    <input 
+                      type="number"
+                      value={notificationGapMinutes}
+                      onChange={(e) => {
+                        const val = e.target.value ? Number(e.target.value) : 120;
+                        setNotificationGapMinutes(val);
+                        secureStorage.setItem('hero_notification_gap', val.toString());
+                      }}
+                      className="w-full p-3 rounded-2xl bg-gray-50 dark:bg-slate-900 border-none outline-none text-base font-bold text-center text-gray-700 dark:text-gray-200"
+                    />
+                  </div>
+
+                  {/* Cumulative sugar reminder */}
+                  <div className="space-y-2">
+                    <label className="text-xs font-black text-gray-500 uppercase px-1 block">
+                      {language === 'ar' ? 'تذكير فحص السكر التراكمي (بالأشهر)' : 'HbA1c Reminder Interval (months)'}
+                    </label>
+                    <select 
+                      value={hba1cReminderMonths}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setHba1cReminderMonths(val);
+                        secureStorage.setItem('hero_hba1c_reminder_months', val.toString());
+                      }}
+                      className="w-full p-3 rounded-2xl bg-gray-50 dark:bg-slate-900 border-none outline-none text-base font-bold text-center text-gray-700 dark:text-gray-200"
+                    >
+                      <option value={1}>{language === 'ar' ? 'كل شهر (30 يوم)' : 'Every Month (30 Days)'}</option>
+                      <option value={2}>{language === 'ar' ? 'كل شهرين (60 يوم)' : 'Every 2 Months (60 Days)'}</option>
+                      <option value={3}>{language === 'ar' ? 'كل ٣ أشهر (90 يوم) [موصى به]' : 'Every 3 Months (90 Days) [Recommended]'}</option>
+                      <option value={6}>{language === 'ar' ? 'كل ٦ أشهر (180 يوم)' : 'Every 6 Months (180 Days)'}</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : settingsTab === 'doctorSettings' ? (
+            <div className="space-y-6 animate-fadeIn text-start" dir={isRtl ? 'rtl' : 'ltr'}>
+              {/* Unlock Doctor Section */}
+              <div className="bg-red-50 dark:bg-red-950/15 p-5 rounded-3xl border border-red-100 dark:border-red-950/30 flex flex-col items-center text-center space-y-4">
+                <div className="w-12 h-12 bg-red-100 dark:bg-red-950/50 rounded-full flex items-center justify-center text-red-500">
+                  <Lock className="w-6 h-6" />
+                </div>
+                <div className="space-y-1">
+                  <h4 className="font-black text-red-700 dark:text-red-400">
+                    {language === 'ar' ? 'قسم معتمد للطبيب المعالج فقط 🚨' : 'Authorized Doctor Access Only 🚨'}
+                  </h4>
+                  <p className="text-xs text-red-600 dark:text-red-300 font-medium">
+                    {language === 'ar' 
+                      ? 'يجب عدم تعديل هذه الإعدادات إلا بمعرفة الطبيب لتفادي المخاطر الطبية.'
+                      : 'These values must only be configured by your physician to ensure patient safety.'}
+                  </p>
+                </div>
+
+                {!isDoctorUnlocked ? (
+                  <button 
+                    onClick={() => setIsDoctorUnlocked(true)}
+                    className="py-2.5 px-6 rounded-2xl bg-red-600 text-white font-black text-xs uppercase tracking-wider hover:bg-red-700 transition-all shadow-md hover:scale-105 active:scale-95"
+                  >
+                    {language === 'ar' ? 'إلغاء القفل وصلاحية الطبيب 🔓' : 'Unlock Doctor Access 🔓'}
+                  </button>
+                ) : (
+                  <div className="flex gap-2">
+                    <span className="bg-emerald-100 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400 font-bold text-xs px-4 py-1.5 rounded-full border border-emerald-200">
+                      {language === 'ar' ? 'تم إلغاء القفل بنجاح ✅' : 'Access Unlocked ✅'}
+                    </span>
+                    <button 
+                      onClick={() => setIsDoctorUnlocked(false)}
+                      className="text-xs text-red-500 font-bold underline"
+                    >
+                      {language === 'ar' ? 'إعادة القفل' : 'Lock Again'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Medical Plan Configuration */}
+              <div className={`p-6 rounded-3xl bg-white/40 dark:bg-slate-800/20 border border-gray-100 dark:border-slate-800 space-y-6 transition-all ${isDoctorUnlocked ? 'opacity-100' : 'opacity-50 pointer-events-none'}`}>
+                <h3 className="text-lg font-black text-gray-800 dark:text-gray-100 flex items-center gap-2 border-b border-gray-100 dark:border-slate-800 pb-2">
+                  <LifeBuoy className="w-5 h-5 text-red-500" />
+                  {language === 'ar' ? 'بروتوكول الطوارئ الطبي المعالج' : 'Medical Emergency Protocol'}
+                </h3>
+
+                <div className="space-y-6">
+                  {/* High Sugar Emergency Rule */}
+                  <div className="bg-gray-50/50 dark:bg-slate-900/30 p-4 rounded-2xl border border-gray-100 dark:border-slate-800 space-y-4">
+                    <p className="text-xs font-black text-red-500 uppercase">
+                      {language === 'ar' ? '1. قاعدة تصحيح ارتفاع السكر الشديد' : '1. Severe High Sugar Correction Rule'}
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-black text-gray-400 uppercase block">
+                          {language === 'ar' ? 'عند ارتفاع السكر عن (مجم)' : 'If Blood Sugar Exceeds (mg/dL)'}
+                        </label>
+                        <input 
+                          type="number"
+                          value={emergencyHighThreshold}
+                          onChange={(e) => {
+                            const val = e.target.value ? Number(e.target.value) : 250;
+                            setEmergencyHighThreshold(val);
+                            secureStorage.setItem('hero_em_high_threshold', val.toString());
+                          }}
+                          className="w-full p-2.5 rounded-xl bg-white dark:bg-slate-900 text-sm font-bold text-center"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-black text-gray-400 uppercase block">
+                          {language === 'ar' ? 'الجرعة الإضافية (وحدات)' : 'Extra Correction Dose (Units)'}
+                        </label>
+                        <input 
+                          type="number"
+                          value={emergencyHighDose}
+                          onChange={(e) => {
+                            const val = e.target.value ? Number(e.target.value) : 2;
+                            setEmergencyHighDose(val);
+                            secureStorage.setItem('hero_em_high_dose', val.toString());
+                          }}
+                          className="w-full p-2.5 rounded-xl bg-white dark:bg-slate-900 text-sm font-bold text-center"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Acetone Ketones Rule */}
+                  <div className="bg-gray-50/50 dark:bg-slate-900/30 p-4 rounded-2xl border border-gray-100 dark:border-slate-800 space-y-4">
+                    <p className="text-xs font-black text-red-500 uppercase">
+                      {language === 'ar' ? '2. جرعة الأسيتون / الكيتونات الإضافية' : '2. Acetone / Ketones Dose'}
+                    </p>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-black text-gray-400 uppercase block">
+                        {language === 'ar' ? 'الجرعة الإضافية عند وجود أسيتون (وحدات)' : 'Extra Insulin Dose on Positive Ketones (Units)'}
+                      </label>
+                      <input 
+                        type="number"
+                        value={emergencyAcetoneDose}
+                        onChange={(e) => {
+                          const val = e.target.value ? Number(e.target.value) : 3;
+                          setEmergencyAcetoneDose(val);
+                          secureStorage.setItem('hero_em_acetone_dose', val.toString());
+                        }}
+                        className="w-full p-2.5 rounded-xl bg-white dark:bg-slate-900 text-sm font-bold text-center"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Low Sugar Treat Rule */}
+                  <div className="bg-gray-50/50 dark:bg-slate-900/30 p-4 rounded-2xl border border-gray-100 dark:border-slate-800 space-y-4">
+                    <p className="text-xs font-black text-emerald-600 uppercase">
+                      {language === 'ar' ? '3. علاج هبوط السكر الفوري (<70 مجم)' : '3. Hypoglycemia Treatment (<70 mg/dL)'}
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-black text-gray-400 uppercase block">
+                          {language === 'ar' ? 'عدد ملاعق عسل/سكر' : 'Honey/Sugar Spoons'}
+                        </label>
+                        <input 
+                          type="number"
+                          value={emergencyHoneySpoons}
+                          onChange={(e) => {
+                            const val = e.target.value ? Number(e.target.value) : 1;
+                            setEmergencyHoneySpoons(val);
+                            secureStorage.setItem('hero_em_honey_spoons', val.toString());
+                          }}
+                          className="w-full p-2.5 rounded-xl bg-white dark:bg-slate-900 text-sm font-bold text-center"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-black text-gray-400 uppercase block">
+                          {language === 'ar' ? 'كمية العصير السكري (مل)' : 'Juice Amount (ml)'}
+                        </label>
+                        <input 
+                          type="number"
+                          value={emergencyJuiceMl}
+                          onChange={(e) => {
+                            const val = e.target.value ? Number(e.target.value) : 150;
+                            setEmergencyJuiceMl(val);
+                            secureStorage.setItem('hero_em_juice_ml', val.toString());
+                          }}
+                          className="w-full p-2.5 rounded-xl bg-white dark:bg-slate-900 text-sm font-bold text-center"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Unconsciousness Glucagon Rule */}
+                  <div className="bg-gray-50/50 dark:bg-slate-900/30 p-4 rounded-2xl border border-gray-100 dark:border-slate-800 space-y-4">
+                    <p className="text-xs font-black text-red-500 uppercase">
+                      {language === 'ar' ? '4. الهبوط مع فقدان الوعي والتشنجات' : '4. Unconscious Low Sugar & Seizures'}
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-black text-gray-400 uppercase block">
+                          {language === 'ar' ? 'حقنة الجلوكاجون (نسبة الأمبول)' : 'Glucagon Injection (Ampoule ratio)'}
+                        </label>
+                        <input 
+                          type="number"
+                          step="0.1"
+                          value={emergencyGlucagonAmpoule}
+                          onChange={(e) => {
+                            const val = e.target.value ? Number(e.target.value) : 0.5;
+                            setEmergencyGlucagonAmpoule(val);
+                            secureStorage.setItem('hero_em_glucagon_ampoule', val.toString());
+                          }}
+                          className="w-full p-2.5 rounded-xl bg-white dark:bg-slate-900 text-sm font-bold text-center"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-black text-gray-400 uppercase block">
+                          {language === 'ar' ? 'جلوكوز ١٠٪ وريدي للطبيب (سم٣)' : 'IV Glucose 10% for Hospital (cc)'}
+                        </label>
+                        <input 
+                          type="number"
+                          value={emergencyDoctorGlucoseCc}
+                          onChange={(e) => {
+                            const val = e.target.value ? Number(e.target.value) : 20;
+                            setEmergencyDoctorGlucoseCc(val);
+                            secureStorage.setItem('hero_em_glucose_cc', val.toString());
+                          }}
+                          className="w-full p-2.5 rounded-xl bg-white dark:bg-slate-900 text-sm font-bold text-center"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : settingsTab === 'flowMap' ? (
+            <div className="space-y-6 animate-fadeIn">
+              <FlowMap darkMode={darkMode} language={language} />
+            </div>
+          ) : settingsTab === 'api' ? (
+            <div className="space-y-8 animate-fadeIn">
+              <div className="p-6 bg-emerald-50 text-emerald-900 rounded-3xl border border-emerald-100 space-y-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 bg-emerald-100 text-emerald-600 rounded-2xl flex items-center justify-center">
+                    <Key className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-black uppercase tracking-wide">
+                      {language === 'ar' ? 'إعدادات الـ API' : 'API Configuration'}
+                    </h3>
+                    <p className="text-xs font-medium text-emerald-700/80">
+                      {language === 'ar' ? 'تكوين الخوادم وتخزين المفاتيح محميًا' : 'Secure server-side API configuration'}
+                    </p>
+                  </div>
+                </div>
+                <div className="pt-2 text-xs font-medium leading-relaxed">
+                  {language === 'ar' 
+                    ? 'تم تصميم جميع المفاتيح ورموز الـ API لتتم إدارتها الآن بأمان عبر ملفات .env و .env.local في الخادم الخلفي لضمان أعلى معايير الأمان. لم يعد إدخال المفاتيح يدويًا في المتصفح مسموحًا.' 
+                    : 'All AI and API keys are now securely managed via server-side .env and .env.local variables to ensure maximum security. Manual browser-side key entry is no longer supported.'}
+                </div>
+              </div>
+            </div>
+          ) : null}
+        </motion.div>
+      </div>
         )}
       </AnimatePresence>
 
@@ -2387,33 +5330,93 @@ export default function App() {
                 <p className="text-gray-500 font-bold">{mgDl} mg/dL</p>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 max-h-[60vh] overflow-y-auto px-2 py-1">
-                {[
-                  { key: 'beforeBreakfast', label: t.mealContexts.beforeBreakfast },
-                  { key: 'afterBreakfast2h', label: t.mealContexts.afterBreakfast },
-                  { key: 'beforeLunch', label: t.mealContexts.beforeLunch },
-                  { key: 'afterLunch2h', label: t.mealContexts.afterLunch },
-                  { key: 'beforeDinner', label: t.mealContexts.beforeDinner },
-                  { key: 'afterDinner2h', label: t.mealContexts.afterDinner },
-                  { key: 'beforeBed', label: t.mealContexts.beforeBed },
-                  { key: 'duringSleep', label: t.mealContexts.duringSleep }
-                ].map((item) => (
-                  <button
-                    key={item.key}
-                    onClick={() => addReadingToLog(item.key as keyof DailyReading)}
-                    className="w-full py-4 px-6 rounded-2xl neumorphic-flat text-gray-700 font-bold hover:bg-emerald-50 hover:text-emerald-600 transition-all border border-transparent hover:border-emerald-200 active:scale-[0.98]"
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
+              {!showCustomTimeInput ? (
+                <>
+                  <div className="grid grid-cols-1 gap-3 max-h-[60vh] overflow-y-auto px-2 py-1">
+                    {(() => {
+                      const today = getLocalYMD();
+                      const todaysReading = dailyReadings.find(r => r.date === today);
+                      return [
+                        { key: 'beforeBreakfast', label: t.mealContexts.beforeBreakfast },
+                        { key: 'afterBreakfast2h', label: t.mealContexts.afterBreakfast },
+                        { key: 'beforeLunch', label: t.mealContexts.beforeLunch },
+                        { key: 'afterLunch2h', label: t.mealContexts.afterLunch },
+                        { key: 'beforeDinner', label: t.mealContexts.beforeDinner },
+                        { key: 'afterDinner2h', label: t.mealContexts.afterDinner },
+                        { key: 'beforeBed', label: t.mealContexts.beforeBed },
+                        { key: 'duringSleep', label: t.mealContexts.duringSleep }
+                      ].filter(item => {
+                        if (!todaysReading) return true;
+                        return !todaysReading[item.key as keyof DailyReading];
+                      }).map((item) => (
+                        <button
+                          key={item.key}
+                          onClick={() => addReadingToLog(item.key as keyof DailyReading)}
+                          className="w-full py-4 px-6 rounded-2xl neumorphic-flat text-gray-700 font-bold hover:bg-emerald-50 hover:text-emerald-600 transition-all border border-transparent hover:border-emerald-200 active:scale-[0.98]"
+                        >
+                          {item.label}
+                        </button>
+                      ));
+                    })()}
+                    
+                    <button
+                      onClick={() => setShowCustomTimeInput(true)}
+                      className="w-full py-4 px-6 rounded-2xl neumorphic-flat text-emerald-700 font-bold hover:bg-emerald-50 transition-all border border-dashed border-emerald-300 flex items-center justify-center gap-2 active:scale-[0.98]"
+                    >
+                      <PlusCircle className="w-5 h-5" />
+                      {language === 'ar' ? 'إضافة وقت مخصص' : 'Add Custom Time'}
+                    </button>
+                  </div>
 
-              <button 
-                onClick={() => setShowMealSelection(false)}
-                className="w-full py-4 text-gray-400 font-black uppercase text-sm tracking-widest hover:text-gray-600 transition-colors"
-              >
-                {t.cancel}
-              </button>
+                  <button 
+                    onClick={() => setShowMealSelection(false)}
+                    className="w-full py-4 text-gray-400 font-black uppercase text-sm tracking-widest hover:text-gray-600 transition-colors"
+                  >
+                    {t.cancel}
+                  </button>
+                </>
+              ) : (
+                <div className="space-y-4">
+                  <div className="space-y-2">
+                    <label className="text-[11px] font-black text-gray-500 uppercase tracking-widest">
+                      {language === 'ar' ? 'الوقت' : 'Time'}
+                    </label>
+                    <input 
+                      type="time" 
+                      value={customTimeVal}
+                      onChange={(e) => setCustomTimeVal(e.target.value)}
+                      className="w-full p-4 rounded-2xl neumorphic-inset outline-none text-gray-700 font-bold"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <label className="text-[11px] font-black text-gray-500 uppercase tracking-widest">
+                      {language === 'ar' ? 'ملاحظة (سبب القياس)' : 'Note (Reason)'}
+                    </label>
+                    <input 
+                      type="text" 
+                      value={customLabelVal}
+                      onChange={(e) => setCustomLabelVal(e.target.value)}
+                      placeholder={language === 'ar' ? 'مثال: شعرت بدوار' : 'e.g. Felt dizzy'}
+                      className="w-full p-4 rounded-2xl neumorphic-inset outline-none text-gray-700"
+                    />
+                  </div>
+                  <div className="flex gap-2 pt-2">
+                    <button 
+                      onClick={() => setShowCustomTimeInput(false)}
+                      className="flex-1 py-4 text-gray-400 font-black uppercase text-xs tracking-widest hover:text-gray-600 transition-colors bg-gray-50 rounded-2xl"
+                    >
+                      {t.cancel}
+                    </button>
+                    <button 
+                      onClick={addCustomReadingToLog}
+                      disabled={!customTimeVal}
+                      className="flex-1 py-4 bg-emerald-500 text-white font-black uppercase text-xs tracking-widest rounded-2xl disabled:opacity-50 hover:bg-emerald-600 transition-colors shadow-lg"
+                    >
+                      {t.confirm}
+                    </button>
+                  </div>
+                </div>
+              )}
             </motion.div>
           </motion.div>
         )}
@@ -2432,12 +5435,82 @@ export default function App() {
                 <AlertTriangle size={80} className="text-white" />
               </div>
               
-              <div className="space-y-2">
-                <h1 className="text-4xl font-black uppercase tracking-tighter shadow-sm">{t.emergencyTitle}</h1>
-                <p className="text-xl font-medium opacity-90">{t.emergencyDesc}</p>
-                <div className="text-6xl font-black bg-white/20 py-4 px-8 rounded-[40px] inline-block mt-4 border-2 border-white/30 backdrop-blur-md shadow-inner">
-                  {mgDl} <span className="text-2xl opacity-70 italic font-medium">mg/dL</span>
-                </div>
+              <div className="space-y-4 w-full flex flex-col items-center">
+                {(() => {
+                  const isHighSugar = mgDl !== '' && Number(mgDl) >= emergencyHighThreshold;
+                  const dynamicTitle = isHighSugar 
+                    ? (language === 'ar' ? '⚠️ طوارئ ارتفاع السكر الشديد ⚠️' : '⚠️ Severe High Sugar Emergency ⚠️')
+                    : (language === 'ar' ? '⚠️ طوارئ انخفاض السكر الشديد ⚠️' : '⚠️ Severe Low Sugar Emergency ⚠️');
+                  const dynamicDesc = isHighSugar
+                    ? (language === 'ar' ? 'قراءتك مرتفعة جداً وهناك خطر ارتفاع السكر والتسمم الكيتوني!' : 'Your blood sugar is critically high! Danger of DKA / Ketoacidosis.')
+                    : (language === 'ar' ? 'قراءتك منخفضة جداً وهناك خطر فقدان الوعي والهبوط الحاد!' : 'Your blood sugar is critically low! Immediate intervention required.');
+                  return (
+                    <div className="space-y-2 w-full flex flex-col items-center">
+                      <h1 className="text-3xl sm:text-4xl font-black uppercase tracking-tighter shadow-sm">{dynamicTitle}</h1>
+                      <p className="text-lg sm:text-xl font-medium opacity-95">{dynamicDesc}</p>
+                      <div className="text-5xl sm:text-6xl font-black bg-white/20 py-4 px-8 rounded-[40px] inline-block mt-2 border-2 border-white/30 backdrop-blur-md shadow-inner">
+                        {mgDl} <span className="text-2xl opacity-70 italic font-medium">mg/dL</span>
+                      </div>
+
+                      {/* Doctor-Approved Instructions */}
+                      <div className="w-full text-right bg-white/15 backdrop-blur-md rounded-[32px] p-5 sm:p-6 border border-white/25 space-y-4 shadow-inner mt-4" dir={isRtl ? "rtl" : "ltr"}>
+                        <h3 className="text-base sm:text-lg font-black flex items-center justify-start gap-2 border-b border-white/20 pb-2">
+                          <LifeBuoy className="w-5 h-5" />
+                          {language === 'ar' ? '📋 بروتوكول العلاج المعتمد من الطبيب' : '📋 Approved Emergency Protocol'}
+                        </h3>
+                        <ul className="space-y-2.5 text-xs sm:text-sm font-bold leading-relaxed list-decimal list-inside text-white/95 text-start">
+                          {isHighSugar ? (
+                            <>
+                              <li>
+                                {language === 'ar' 
+                                  ? `عند ارتفاع السكر في الدم عن (${emergencyHighThreshold} مجم) يتم إعطاء جرعة إضافية (${emergencyHighDose} وحدة) من الأنسولين سريع المفعول.`
+                                  : `When blood sugar exceeds (${emergencyHighThreshold} mg/dL), take an extra dose of (${emergencyHighDose} units) of fast-acting insulin.`}
+                              </li>
+                              <li>
+                                {language === 'ar'
+                                  ? `في حالة ارتفاع السكر عن ٢٥٠ يتم قياس الأسيتون في الدم أو البول.`
+                                  : `If blood sugar is above 250 mg/dL, measure blood or urine ketones (acetone).`}
+                              </li>
+                              <li>
+                                {language === 'ar'
+                                  ? `عند وجود أسيتون مع علو السكر في الدم يتم إعطاء جرعة إضافية (${emergencyAcetoneDose} وحدة) من الأنسولين سريع المفعول وشرب السوائل ومنع المجهود.`
+                                  : `If ketones are positive with high blood sugar, take an extra dose of (${emergencyAcetoneDose} units) of fast-acting insulin, drink plenty of fluids, and restrict physical effort.`}
+                              </li>
+                              <li>
+                                {language === 'ar'
+                                  ? `إذا استمر وجود الأسيتون أو حدث قيء أو نهجان أو غثيان، يتم التوجه للمستشفى فوراً.`
+                                  : `If ketones persist or vomiting/hyperventilation occurs, proceed to the hospital immediately.`}
+                              </li>
+                            </>
+                          ) : (
+                            <>
+                              <li>
+                                {language === 'ar'
+                                  ? `عند حدوث هبوط للسكر (أقل من ٧٠ مجم) يتم إعطاء عسل (${emergencyHoneySpoons} ملعقة) أو عصير سكري (${emergencyJuiceMl} مل) وقياس السكر بعد ١٥ دقيقة.`
+                                  : `During low sugar (<70 mg/dL), give honey (${emergencyHoneySpoons} spoons) or sweet juice (${emergencyJuiceMl} ml) and re-check after 15 mins.`}
+                              </li>
+                              <li>
+                                {language === 'ar'
+                                  ? `عند هبوط السكر مع عدم الوعي أو التشنجات، يتم إعطاء حقنة الجلوكاجون Glucagon (${emergencyGlucagonAmpoule} أمبول) والتوجه للمستشفى فوراً.`
+                                  : `During low sugar with loss of consciousness or seizures, administer Glucagon (${emergencyGlucagonAmpoule} ampoule) and proceed to the hospital immediately.`}
+                              </li>
+                              <li>
+                                {language === 'ar'
+                                  ? `يحظر استخدام السوائل أو العصائر أو الأكل أثناء الهبوط مع عدم الوعي لتجنب الاختناق.`
+                                  : `Do NOT administer oral fluids, juice, or food during unconsciousness to avoid choking.`}
+                              </li>
+                              <li>
+                                {language === 'ar'
+                                  ? `في حالة عدم تواجد الحقنة يتم مسح العسل على الجانب الداخلي من الخد حتى الوصول للمستشفى.`
+                                  : `If Glucagon is not available, apply honey/gel on the inner side of the cheek until reaching the hospital.`}
+                              </li>
+                            </>
+                          )}
+                        </ul>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Live Map with Fallback */}
                 {coords && (
@@ -2487,11 +5560,10 @@ export default function App() {
                       {emergencyPhones.length > 1 ? `${language === 'ar' ? 'اتصال بـ' : 'Call'} ${idx + 1}` : (language === 'ar' ? 'اتصال بالطوارئ' : 'Call Contact')}
                     </a>
                   ))}
-                  {/* Action: Search for nearby help on Google Maps. 
-                      User provided specific clinical/hospital link for default definition. */}
+                  {/* Action: Search for nearby help on Google Maps. */}
                   <button 
                     onClick={() => {
-                        window.open(`https://maps.app.goo.gl/g6kLVZUgDFz6CL8q6`, '_blank');
+                        window.open(`https://www.google.com/maps/search/?api=1&query=emergency+hospital+near+me`, '_blank');
                     }}
                     className="h-20 bg-red-500 border-2 border-white/40 rounded-[32px] flex items-center justify-center gap-2 text-lg font-black active:scale-95 transition-all shadow-xl"
                   >
@@ -2508,24 +5580,58 @@ export default function App() {
                    <p className="font-bold text-lg leading-snug">{allergies || 'N/A'}</p>
                 </div>
 
-                <button 
-                  onClick={() => {
-                    const msg = t.distressMessage
-                      .replace('{name}', userName)
-                      .replace('{reading}', mgDl.toString())
-                      .replace('{location}', location || 'Unknown');
-                    
-                    emergencyPhones.forEach((phone, idx) => {
-                      setTimeout(() => {
-                        window.open(`sms:${phone}?body=${encodeURIComponent(msg)}`);
-                      }, idx * 500);
-                    });
-                  }}
-                  className="w-full h-16 bg-white/10 border border-white/30 rounded-[32px] flex items-center justify-center gap-3 font-bold hover:bg-white/30 transition-all text-sm uppercase tracking-wider"
-                >
-                  <Send size={20} />
-                  {language === 'ar' ? 'إرسال رسائل استغاثة للكل' : 'Send SOS Messages to All'}
-                </button>
+                {/* SOS ACTIONS */}
+                {(() => {
+                  const finalLocation = location ? location : (language === 'ar' ? 'الموقع غير متاح' : 'Location not available');
+                  const msg = (Number(mgDl) < 70 || mgDl === '') 
+                    ? t.distressMessageHypo.replace('{name}', userName).replace('{reading}', mgDl.toString()).replace('{location}', finalLocation)
+                    : t.distressMessageHyper.replace('{name}', userName).replace('{reading}', mgDl.toString()).replace('{location}', finalLocation);
+
+                  return (
+                    <div className="grid grid-cols-2 gap-2 mt-4">
+                      <button 
+                        onClick={() => {
+                          emergencyPhones.forEach((phone, idx) => {
+                            setTimeout(() => {
+                              const isIos = /iPad|iPhone|iPod/.test(navigator.userAgent);
+                              const separator = isIos ? '&' : '?';
+                              window.open(`sms:${phone}${separator}body=${encodeURIComponent(msg)}`);
+                            }, idx * 500);
+                          });
+                        }}
+                        className="col-span-2 h-16 bg-white/10 border border-white/30 rounded-[32px] flex items-center justify-center gap-3 font-bold hover:bg-white/30 transition-all text-sm uppercase tracking-wider"
+                      >
+                        <Send size={20} />
+                        {language === 'ar' ? 'إرسال رسائل استغاثة (SMS/iMessage)' : 'Send SOS (SMS/iMessage)'}
+                      </button>
+
+                      <button 
+                        onClick={() => {
+                          window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
+                        }}
+                        className="w-full h-16 bg-[#25D366] text-white rounded-[32px] flex items-center justify-center gap-2 font-bold hover:bg-[#1ebd5a] transition-all text-sm uppercase tracking-wider shadow-lg"
+                      >
+                        WhatsApp
+                      </button>
+                      
+                      <button 
+                        onClick={() => {
+                          if (navigator.share) {
+                            navigator.share({
+                              title: t.emergencyTitle,
+                              text: msg,
+                            }).catch(console.error);
+                          } else {
+                            alert(language === 'ar' ? 'المشاركة غير مدعومة في متصفحك' : 'Sharing not supported in your browser');
+                          }
+                        }}
+                        className="w-full h-16 bg-blue-500 text-white rounded-[32px] flex items-center justify-center gap-2 font-bold hover:bg-blue-600 transition-all text-sm uppercase tracking-wider shadow-lg"
+                      >
+                        Messenger / More
+                      </button>
+                    </div>
+                  );
+                })()}
 
                 <button 
                   onClick={() => setIsEmergency(false)}
@@ -2586,7 +5692,7 @@ export default function App() {
                     };
                     const updatedHistory = [bypassEntry, ...history];
                     setHistory(updatedHistory);
-                    localStorage.setItem('hero_history', JSON.stringify(updatedHistory));
+                    secureStorage.setItem('hero_history', JSON.stringify(updatedHistory));
                     setCurrentMealItems([]);
                     alert(language === 'ar' ? 'تم الحفظ رغم تخطي الحد!' : 'Saved despite exceeding limit!');
                   }}
@@ -2636,13 +5742,648 @@ export default function App() {
         )}
       </AnimatePresence>
 
+      {/* About Developer Modal */}
+      <AnimatePresence>
+        {showAboutDeveloperModal && (
+          <AboutDeveloperModal 
+            isOpen={showAboutDeveloperModal} 
+            onClose={() => setShowAboutDeveloperModal(false)} 
+            language={language} 
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Child Growth & Health Assessment Modal */}
+      <AnimatePresence>
+        {showChildHealthModal && (
+          <div className="fixed inset-0 z-[250] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.9, y: 20 }}
+              className="bg-white dark:bg-slate-900 border border-emerald-500/20 rounded-3xl p-6 sm:p-8 max-w-lg w-full max-h-[90vh] overflow-y-auto space-y-6 shadow-2xl relative"
+            >
+              <button 
+                onClick={() => setShowChildHealthModal(false)}
+                className="absolute top-5 right-5 p-2 rounded-full text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors cursor-pointer"
+              >
+                <X size={20} />
+              </button>
+
+              <div className="flex items-center gap-3">
+                <div className="p-3 bg-gradient-to-tr from-amber-500 to-orange-500 text-white rounded-2xl shadow-md">
+                  <Heart className="w-6 h-6 animate-pulse" />
+                </div>
+                <div>
+                  <h2 className="text-xl font-black text-gray-800 dark:text-gray-100">
+                    {language === 'ar' ? 'سجل فحوصات نمو وصحة الطفل' : 'Child Growth & Organ Health Check'}
+                  </h2>
+                  <p className="text-xs text-amber-600 dark:text-amber-400 font-bold">
+                    {language === 'ar' ? 'متابعة شمولية للأطفال تحت سن 15 سنة' : 'Comprehensive tracking for children under 15'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-4 bg-amber-50 dark:bg-amber-950/40 rounded-2xl border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 space-y-1">
+                <p className="font-bold flex items-center gap-1.5">
+                  <Sparkles size={14} className="text-amber-600 dark:text-amber-400" />
+                  {language === 'ar' ? 'لماذا هذه الفحوصات هامة للبطل الصغير؟' : 'Why are these checks essential for young heroes?'}
+                </p>
+                <p className="text-[11px] leading-relaxed text-amber-800 dark:text-amber-300">
+                  {language === 'ar'
+                    ? 'الأطفال المصابون بالسكري يوصى بمتابعة قامة الطول والوزن بانتظام مع طبيب الأطفال، والاطمئنان على سلامة القلب والضغط، وإجراء فحص المعدة والجهاز الهضمي (تحليل السيلياك/حساسية القمح الملازم لمرض السكري النوع الأول).'
+                    : 'Children with diabetes need routine height & weight growth tracking, cardiac/blood pressure safety checks, and stomach/GI evaluations (like celiac screening often associated with Type 1 diabetes).'}
+                </p>
+              </div>
+
+              <div className="space-y-4">
+                {/* Height Input */}
+                <div>
+                  <label className="text-xs font-black text-gray-700 dark:text-gray-300 flex items-center gap-2 mb-2">
+                    <span>📏</span>
+                    <span>{language === 'ar' ? 'قامة الطفل (الطول بالسنتيمتر)' : 'Child Height / Stature (cm)'}</span>
+                  </label>
+                  <input
+                    type="number"
+                    value={childHeight === '' ? '' : childHeight}
+                    onChange={(e) => setChildHeight(e.target.value === '' ? '' : Number(e.target.value))}
+                    placeholder="e.g. 115"
+                    className="w-full py-3.5 px-4 rounded-2xl neumorphic-inset dark:bg-slate-800 border-none outline-none text-base font-bold text-center text-gray-800 dark:text-gray-100"
+                  />
+                  {childHeight !== '' && userWeight !== '' && (
+                    <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold mt-1 text-center">
+                      {language === 'ar' 
+                        ? `مؤشر كتلة الطفل (BMI): ${(Number(userWeight) / ((Number(childHeight) / 100) ** 2)).toFixed(1)} (بناءً على الوزن ${userWeight} كجم)`
+                        : `Child BMI Index: ${(Number(userWeight) / ((Number(childHeight) / 100) ** 2)).toFixed(1)} (based on ${userWeight} kg)`}
+                    </p>
+                  )}
+                </div>
+
+                {/* Heart Status */}
+                <div>
+                  <label className="text-xs font-black text-gray-700 dark:text-gray-300 flex items-center gap-2 mb-2">
+                    <span>🫀</span>
+                    <span>{language === 'ar' ? 'فحص صحة القلب والضغط' : 'Heart & Cardiovascular Status'}</span>
+                  </label>
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setChildHeartStatus('normal')}
+                      className={`py-2.5 px-2 rounded-xl font-bold border transition-all cursor-pointer ${
+                        childHeartStatus === 'normal'
+                          ? 'bg-emerald-500 text-white border-emerald-500 shadow-sm'
+                          : 'bg-gray-50 dark:bg-slate-800 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {language === 'ar' ? 'سليم وطبيعي' : 'Normal'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChildHeartStatus('checked')}
+                      className={`py-2.5 px-2 rounded-xl font-bold border transition-all cursor-pointer ${
+                        childHeartStatus === 'checked'
+                          ? 'bg-blue-500 text-white border-blue-500 shadow-sm'
+                          : 'bg-gray-50 dark:bg-slate-800 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {language === 'ar' ? 'تم الفحص' : 'Checked'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChildHeartStatus('pending')}
+                      className={`py-2.5 px-2 rounded-xl font-bold border transition-all cursor-pointer ${
+                        childHeartStatus === 'pending'
+                          ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
+                          : 'bg-gray-50 dark:bg-slate-800 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {language === 'ar' ? 'مطلوب فحص' : 'Pending'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Stomach / Celiac Status */}
+                <div>
+                  <label className="text-xs font-black text-gray-700 dark:text-gray-300 flex items-center gap-2 mb-2">
+                    <span>🧪</span>
+                    <span>{language === 'ar' ? 'فحص المعدة وحساسية القمح (السيلياك)' : 'Stomach & Celiac Screening'}</span>
+                  </label>
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setChildStomachStatus('celiac_tested')}
+                      className={`py-2.5 px-2 rounded-xl font-bold border transition-all cursor-pointer ${
+                        childStomachStatus === 'celiac_tested'
+                          ? 'bg-emerald-500 text-white border-emerald-500 shadow-sm'
+                          : 'bg-gray-50 dark:bg-slate-800 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {language === 'ar' ? 'تم الفحص (سليم)' : 'Tested (Clear)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChildStomachStatus('normal')}
+                      className={`py-2.5 px-2 rounded-xl font-bold border transition-all cursor-pointer ${
+                        childStomachStatus === 'normal'
+                          ? 'bg-blue-500 text-white border-blue-500 shadow-sm'
+                          : 'bg-gray-50 dark:bg-slate-800 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {language === 'ar' ? 'لا توجد أعراض' : 'No Symptoms'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChildStomachStatus('pending')}
+                      className={`py-2.5 px-2 rounded-xl font-bold border transition-all cursor-pointer ${
+                        childStomachStatus === 'pending'
+                          ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
+                          : 'bg-gray-50 dark:bg-slate-800 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {language === 'ar' ? 'مطلوب تحليل' : 'Pending Test'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Physical Growth & Notes */}
+                <div>
+                  <label className="text-xs font-black text-gray-700 dark:text-gray-300 flex items-center gap-2 mb-2">
+                    <span>🧍</span>
+                    <span>{language === 'ar' ? 'ملاحظات القامة والنمو الجسدي' : 'Physical Growth & Body Notes'}</span>
+                  </label>
+                  <textarea
+                    value={childPhysicalNotes}
+                    onChange={(e) => setChildPhysicalNotes(e.target.value)}
+                    placeholder={language === 'ar' ? 'اكتب أي ملاحظات حول القامة أو النشاط الجسدي والهيكل العظمي...' : 'Notes regarding stature, physical activity, or body posture...'}
+                    className="w-full p-3.5 rounded-2xl neumorphic-inset dark:bg-slate-800 border-none outline-none text-xs font-medium text-gray-800 dark:text-gray-100 min-h-[80px]"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-2 flex gap-3">
+                <button
+                  onClick={saveChildHealthData}
+                  className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-bold text-sm shadow-lg transition-all active:scale-95 cursor-pointer"
+                >
+                  {language === 'ar' ? 'حفظ نتائج فحوصات الطفل' : 'Save Health Assessment'}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Daily Insulin Limit Goal Configuration Modal */}
+      <AnimatePresence>
+        {showInsulinGoalModal && (
+          <div className="fixed inset-0 z-[250] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.9, y: 20 }}
+              className="bg-white dark:bg-slate-900 border border-emerald-500/20 rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl relative space-y-6"
+            >
+              <button 
+                onClick={() => setShowInsulinGoalModal(false)}
+                className="absolute top-5 right-5 p-2 rounded-full text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors cursor-pointer"
+              >
+                <X size={20} />
+              </button>
+
+              <div className="flex items-center gap-3">
+                <div className="p-3 bg-emerald-500 text-white rounded-2xl shadow-md">
+                  <Target className="w-6 h-6" />
+                </div>
+                <div>
+                  <h2 className="text-xl font-black text-gray-800 dark:text-gray-100">
+                    {language === 'ar' ? 'تخصيص الحد الأقصى للأنسولين' : 'Custom Daily Insulin Limit'}
+                  </h2>
+                  <p className="text-xs text-gray-400 font-bold">
+                    {language === 'ar' ? 'تحديد حد الجرعة اليومية القصوى للبطل بوحدات الأنسولين' : 'Set custom max daily insulin dose limit in units'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                <div>
+                  <label className="text-xs font-black text-gray-700 dark:text-gray-300 block mb-2">
+                    {language === 'ar' ? 'الجرعة القصوى اليومية (وحدات أنسولين)' : 'Daily Max Insulin Limit (Units)'}
+                  </label>
+                  <input
+                    type="number"
+                    value={tempMaxDoseInput}
+                    onChange={(e) => setTempMaxDoseInput(e.target.value === '' ? '' : Number(e.target.value))}
+                    placeholder="40"
+                    className="w-full py-4 px-4 rounded-2xl neumorphic-inset dark:bg-slate-800 border-none outline-none text-2xl font-black text-center text-emerald-600 dark:text-emerald-400"
+                  />
+                </div>
+
+                {/* Quick Preset Buttons */}
+                <div>
+                  <label className="text-[11px] font-bold text-gray-400 uppercase tracking-wider block mb-2">
+                    {language === 'ar' ? 'وحدات شائعة للجرعات اليومية:' : 'Common Unit Presets:'}
+                  </label>
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                    {[20, 30, 40, 50, 60, 80].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setTempMaxDoseInput(preset)}
+                        className={`py-2 px-1 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                          tempMaxDoseInput === preset
+                            ? 'bg-emerald-500 text-white border-emerald-500 shadow-md'
+                            : 'bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-gray-200 border-gray-200 dark:border-slate-700 hover:bg-emerald-50'
+                        }`}
+                      >
+                        {preset}U
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-2 flex gap-3">
+                <button
+                  onClick={() => {
+                    if (tempMaxDoseInput !== '' && tempMaxDoseInput > 0) {
+                      const val = Number(tempMaxDoseInput);
+                      setMaxDailyDose(val);
+                      secureStorage.setItem('hero_max_dose', val.toString());
+                      setToastMessage(
+                        language === 'ar'
+                          ? `تم تحديث الجرعة اليومية القصوى إلى ${val} وحدة أنسولين!`
+                          : `Max daily insulin limit updated to ${val} units!`
+                      );
+                      setShowInsulinGoalModal(false);
+                    }
+                  }}
+                  className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-bold text-sm shadow-lg transition-all active:scale-95 cursor-pointer"
+                >
+                  {language === 'ar' ? 'حفظ الحد الأقصى للجرعة' : 'Save Insulin Limit'}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Secret Code Log Console Modal */}
+      <SecretLogConsole
+        isOpen={isSecretConsoleOpen}
+        onClose={() => setIsSecretConsoleOpen(false)}
+        userName={userName}
+        language={language}
+      />
+
+      {/* Monthly HbA1c Check Modal */}
+      <AnimatePresence>
+        {showMonthlyCheck && (
+          <div className="fixed inset-0 z-[150] flex items-center justify-center p-6 backdrop-blur-sm bg-black/40">
+            <motion.div 
+              initial={{ opacity: 0, scale: 0.9, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.9, y: 20 }}
+              className="neumorphic-card w-full max-w-lg p-6 sm:p-8 max-h-[85vh] overflow-y-auto"
+            >
+              <div className="flex justify-between items-center mb-6">
+                <h2 className="text-xl font-black text-emerald-600 flex items-center gap-2">
+                  <Sparkles className="w-6 h-6 text-emerald-500" />
+                  {language === 'ar' ? 'فحص دوري (HbA1c)' : 'Periodic Check (HbA1c)'}
+                </h2>
+                <button 
+                  onClick={() => {
+                    setShowMonthlyCheck(false);
+                    secureStorage.setItem('hero_last_hba1c_check', Date.now().toString());
+                  }} 
+                  className="p-2 hover:bg-emerald-50 rounded-full transition-colors text-emerald-400"
+                >
+                  <X className="w-6 h-6" />
+                </button>
+              </div>
+
+              <div className="space-y-6">
+                <p className="text-gray-700 font-bold leading-relaxed text-sm">
+                  {t.monthlyCheckMessage}
+                </p>
+
+                <div className="border border-emerald-100 rounded-2xl overflow-hidden shadow-inner">
+                  <table className="w-full text-xs text-center border-collapse">
+                    <thead className="bg-emerald-50 text-emerald-700 font-black">
+                      <tr>
+                        <th className="p-3 border-r border-emerald-100">{t.hba1cHeader}</th>
+                        <th className="p-3 border-r border-emerald-100">{t.avgGlucoseHeader}</th>
+                        <th className="p-3">{t.statusHeader}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="bg-white/50 text-gray-700 font-bold">
+                      {t.monthlyCheckTable.map((row, i) => (
+                        <tr key={i} className="border-t border-emerald-100 hover:bg-emerald-50/50 transition-colors">
+                          <td className="p-3 border-r border-emerald-100 font-black whitespace-nowrap">{row.hba1c}</td>
+                          <td className="p-3 border-r border-emerald-100">{row.avg}</td>
+                          <td className="p-3">{row.status}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="pt-4 flex justify-end">
+                  <button 
+                    onClick={() => {
+                      setShowMonthlyCheck(false);
+                      secureStorage.setItem('hero_last_hba1c_check', Date.now().toString());
+                    }}
+                    className="neumorphic-button-active px-6 py-3 font-bold text-emerald-600 bg-white"
+                  >
+                    {language === 'ar' ? 'حسناً، فهمت' : 'OK, Got it'}
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Sidebar Navigation & Control Drawer */}
+      <AnimatePresence>
+        {isSidebarOpen && (
+          <div className="fixed inset-0 z-[200] overflow-hidden" dir={isRtl ? 'rtl' : 'ltr'}>
+            {/* Backdrop with elegant fade-in */}
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsSidebarOpen(false)}
+              className="absolute inset-0 bg-slate-950/60 backdrop-blur-sm"
+            />
+
+            {/* Sidebar panel with spring motion sliding */}
+            <motion.div
+              initial={{ x: isRtl ? '-100%' : '100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: isRtl ? '-100%' : '100%' }}
+              transition={{ type: 'spring', damping: 26, stiffness: 220 }}
+              className={`absolute top-0 bottom-0 ${isRtl ? 'left-0' : 'right-0'} w-full max-w-sm bg-white dark:bg-slate-900 shadow-2xl flex flex-col z-[201] border-${isRtl ? 'r' : 'l'} border-gray-100 dark:border-slate-800`}
+            >
+              {/* Header inside Sidebar */}
+              <div className="p-6 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-500 flex items-center justify-center text-white shadow-md">
+                    <Activity className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-lg font-black text-gray-800 dark:text-gray-100 leading-tight">
+                      {language === 'ar' ? 'بوابة البطل' : 'Hero Portal'}
+                    </h2>
+                    <p className="text-[10px] text-gray-400 font-bold uppercase tracking-widest">
+                      {language === 'ar' ? 'التحكم والتنقل' : 'Control & Navigate'}
+                    </p>
+                  </div>
+                </div>
+                <button 
+                  onClick={() => setIsSidebarOpen(false)} 
+                  className="p-2 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-xl transition-colors text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Scrollable Sidebar Body */}
+              <div className="flex-1 overflow-y-auto p-6 space-y-8">
+                {/* Profile Card Section */}
+                <div className="p-4 rounded-3xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800/80 space-y-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 rounded-2xl bg-emerald-100 dark:bg-slate-800 border border-white dark:border-slate-700 shadow-sm overflow-hidden flex items-center justify-center shrink-0">
+                      {userImage ? (
+                        <img src={userImage} alt="Avatar" className="w-full h-full object-cover" />
+                      ) : (
+                        <User className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
+                      )}
+                    </div>
+                    <div className="space-y-1 flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={userName}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setUserName(val);
+                            secureStorage.setItem('hero_name', val);
+                          }}
+                          placeholder={language === 'ar' ? 'اكتب اسمك (مثال test)' : 'Enter name (e.g. test)'}
+                          className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1 text-xs font-black text-gray-800 dark:text-gray-100 outline-none focus:border-emerald-500 transition-all"
+                        />
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400 font-bold">
+                        <div className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-red-400'}`} />
+                        <span>{isOnline ? (language === 'ar' ? 'متصل بالشبكة' : 'Online Mode') : (language === 'ar' ? 'وضع دون اتصال' : 'Offline Mode')}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {isSecretConsoleUnlocked && (
+                    <div className="p-2.5 bg-violet-950/60 border border-violet-700/60 rounded-2xl text-violet-200 text-xs font-mono flex items-center justify-between gap-2 shadow-inner">
+                      <div className="flex items-center gap-2">
+                        <Terminal size={15} className="text-emerald-400 animate-pulse shrink-0" />
+                        <span className="font-bold text-[11px] text-violet-200">{language === 'ar' ? 'تم تفعيل سجل الكود والطلبات' : 'Secret Code Console Active'}</span>
+                      </div>
+                      <button
+                        onClick={() => {
+                          setIsSecretConsoleOpen(true);
+                          setIsSidebarOpen(false);
+                        }}
+                        className="px-2.5 py-1 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-[10px] transition-all cursor-pointer shrink-0 shadow"
+                      >
+                        {language === 'ar' ? 'فتح السجل' : 'Open Logs'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* App Views / Tabs List */}
+                <div className="space-y-3">
+                  <h4 className="text-[11px] font-black text-gray-400 dark:text-gray-500 uppercase tracking-widest px-1">
+                    {language === 'ar' ? 'صفحات التطبيق والتنقل' : 'Application Views'}
+                  </h4>
+                  <div className="space-y-1.5">
+                    {[
+                      { id: 'sugarStory', label: t.sugarStory, icon: BookOpen },
+                      { id: 'calculator', label: t.calculator, icon: Calculator },
+                      { id: 'log', label: t.log, icon: HistoryIcon },
+                      { id: 'devices', label: language === 'ar' ? 'الأجهزة' : 'Devices', icon: Activity },
+                      { id: 'emergency', label: t.emergencyTab, icon: AlertTriangle },
+                      { id: 'hero', label: t.heroCorner, icon: Trophy },
+                      ...(isSecretConsoleUnlocked ? [{ id: 'secretConsole', label: language === 'ar' ? 'سجل الأكواد والطلبات السري' : 'Secret Code & Request Logs', icon: Terminal, isSecret: true }] : [])
+                    ].map((tab) => {
+                      const isTabActive = activeTab === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          onClick={() => {
+                            if ((tab as any).isSecret) {
+                              setIsSecretConsoleOpen(true);
+                              setIsSidebarOpen(false);
+                            } else {
+                              setActiveTab(tab.id);
+                              setIsSidebarOpen(false);
+                            }
+                          }}
+                          className={`w-full flex items-center gap-3.5 px-4 py-3.5 rounded-2xl transition-all duration-200 cursor-pointer ${
+                            (tab as any).isSecret
+                              ? 'bg-gradient-to-r from-violet-950/80 via-slate-900 to-indigo-950/80 text-violet-300 border border-violet-500/50 font-black font-mono text-start shadow-md'
+                              : isTabActive
+                              ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold border border-emerald-500/15 text-start'
+                              : 'text-gray-600 dark:text-gray-300 hover:bg-slate-50 dark:hover:bg-slate-800/40 border border-transparent text-start'
+                          }`}
+                        >
+                          <tab.icon className={`w-5 h-5 shrink-0 ${
+                            (tab as any).isSecret
+                              ? 'text-emerald-400 animate-pulse'
+                              : isTabActive
+                              ? 'text-emerald-500 dark:text-emerald-400 scale-110'
+                              : 'text-gray-400 dark:text-gray-500'
+                          }`} />
+                          <span className="text-sm font-black tracking-tight leading-none">{tab.label}</span>
+                          {(tab as any).isSecret && (
+                            <span className="ml-auto px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] uppercase font-bold border border-emerald-500/30">TEST</span>
+                          )}
+                          {!((tab as any).isSecret) && isTabActive && (
+                            <span className={`${isRtl ? 'mr-auto' : 'ml-auto'} w-2 h-2 rounded-full bg-emerald-500 dark:bg-emerald-400`} />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Divider Line */}
+                <div className="h-px bg-gray-100 dark:bg-slate-800" />
+
+                {/* Settings list */}
+                <div className="space-y-3">
+                  <h4 className="text-[11px] font-black text-gray-400 dark:text-gray-500 uppercase tracking-widest px-1">
+                    {language === 'ar' ? 'الملف الطبي والإعدادات' : 'Settings & Medical File'}
+                  </h4>
+                  <div className="space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowVoiceAssistantModal(true);
+                        setIsSidebarOpen(false);
+                      }}
+                      className="w-full flex items-center gap-3.5 px-4 py-3.5 rounded-2xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 transition-all cursor-pointer text-start font-black"
+                    >
+                      <Mic className="w-5 h-5 text-emerald-500 shrink-0 animate-pulse" />
+                      <span className="text-sm font-black tracking-tight leading-none">
+                        {language === 'ar' ? 'المساعد الصوتي هيرو 🎙️ (قل: هيرو!)' : 'Hero Voice Assistant 🎙️ (Say "Hero")'}
+                      </span>
+                      <ChevronRight className={`w-4 h-4 text-emerald-400 ${isRtl ? 'rotate-180 mr-auto' : 'ml-auto'}`} />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowGoogleHealthModal(true);
+                        setIsSidebarOpen(false);
+                      }}
+                      className="w-full flex items-center gap-3.5 px-4 py-3.5 rounded-2xl bg-teal-500/10 hover:bg-teal-500/20 text-teal-600 dark:text-teal-400 border border-teal-500/20 transition-all cursor-pointer text-start font-black"
+                    >
+                      <Heart className="w-5 h-5 text-teal-500 shrink-0 animate-pulse" />
+                      <span className="text-sm font-black tracking-tight leading-none">
+                        {language === 'ar' ? 'ربط Google Health API 🟢' : 'Google Health API Connect 🟢'}
+                      </span>
+                      <ChevronRight className={`w-4 h-4 text-teal-400 ${isRtl ? 'rotate-180 mr-auto' : 'ml-auto'}`} />
+                    </button>
+                    {[
+                      { id: 'general', label: language === 'ar' ? 'الملف الطبي البطل' : 'Medical File', icon: User },
+                      { id: 'hotSettings', label: language === 'ar' ? 'التحكم السريع والحدود' : 'Hot Settings', icon: Flame },
+                      { id: 'doctorSettings', label: language === 'ar' ? 'تعديل خطة الطبيب' : 'Doctor Plan', icon: LifeBuoy },
+                      { id: 'api', label: language === 'ar' ? 'مفاتيح الربط والـ API' : 'API Keys', icon: Key },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        onClick={() => {
+                          setSettingsTab(opt.id as any);
+                          setShowSettingsModal(true);
+                          setIsSidebarOpen(false);
+                        }}
+                        className="w-full flex items-center gap-3.5 px-4 py-3.5 rounded-2xl text-gray-600 dark:text-gray-300 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-all border border-transparent cursor-pointer text-start"
+                      >
+                        <opt.icon className="w-5 h-5 text-gray-400 dark:text-gray-500 shrink-0" />
+                        <span className="text-sm font-black tracking-tight leading-none">{opt.label}</span>
+                        <ChevronRight className={`w-4 h-4 text-gray-300 ${isRtl ? 'rotate-180 mr-auto' : 'ml-auto'}`} />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Divider Line */}
+                <div className="h-px bg-gray-100 dark:bg-slate-800" />
+
+                {/* About Developer Section */}
+                <div className="space-y-3">
+                  <h4 className="text-[11px] font-black text-rose-500 uppercase tracking-widest px-1 flex items-center gap-1.5">
+                    <Heart className="w-3 h-3 fill-current" />
+                    {language === 'ar' ? 'صُنع بكل حب' : 'Crafted with Love'}
+                  </h4>
+                  <button
+                    onClick={() => {
+                      setShowAboutDeveloperModal(true);
+                      setIsSidebarOpen(false);
+                    }}
+                    className="w-full flex items-center gap-3.5 px-4 py-3.5 rounded-2xl bg-rose-500/5 hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/10 hover:border-rose-500/20 transition-all cursor-pointer text-start"
+                  >
+                    <Heart className="w-5 h-5 shrink-0 fill-current text-rose-500 animate-pulse" />
+                    <span className="text-sm font-black tracking-tight leading-none">
+                      {language === 'ar' ? 'عن المطور والبرنامج' : 'About Developer & App'}
+                    </span>
+                    <ChevronRight className={`w-4 h-4 text-rose-300 ${isRtl ? 'rotate-180 mr-auto' : 'ml-auto'}`} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Sidebar Footer with Language and Theme controls */}
+              <div className="p-6 border-t border-gray-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/60 flex items-center justify-between gap-4">
+                <button 
+                  onClick={() => {
+                    setShowLangModal(true);
+                    setIsSidebarOpen(false);
+                  }}
+                  className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-700/60 text-xs font-black shadow-sm border border-gray-200/50 dark:border-slate-700 transition-all active:scale-95 text-gray-700 dark:text-gray-200 cursor-pointer"
+                >
+                  <Globe className="w-4 h-4 text-emerald-500" />
+                  <span>{languages[language].nativeName}</span>
+                </button>
+
+                <button 
+                  onClick={() => setDarkMode(!darkMode)}
+                  className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-700/60 text-xs font-black shadow-sm border border-gray-200/50 dark:border-slate-700 transition-all active:scale-95 text-gray-700 dark:text-gray-200 cursor-pointer"
+                >
+                  {darkMode ? (
+                    <>
+                      <Sun className="w-4 h-4 text-amber-500" />
+                      <span>{language === 'ar' ? 'وضع النهار' : 'Light'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Moon className="w-4 h-4 text-indigo-500" />
+                      <span>{language === 'ar' ? 'وضع الليل' : 'Dark'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
       {/* Result Bar */}
       <footer className="fixed bottom-0 left-0 right-0 p-4 z-50">
         <div className="container mx-auto max-w-2xl px-2">
           <motion.div 
             initial={{ y: 100 }}
             animate={{ y: 0 }}
-            className="bg-emerald-600 text-white rounded-[40px] p-6 sm:p-8 shadow-2xl flex items-center justify-between relative overflow-hidden border border-white/10"
+            className="bg-emerald-600 dark:bg-slate-900 text-white rounded-[40px] p-6 sm:p-8 shadow-2xl flex items-center justify-between relative overflow-hidden border border-white/10 dark:border-emerald-500/20"
           >
             <div className="absolute top-0 right-0 w-40 h-40 bg-white/10 rounded-full -mr-20 -mt-20 blur-3xl" />
             
@@ -2666,6 +6407,253 @@ export default function App() {
           </motion.div>
         </div>
       </footer>
+
+      {/* Toast Notification element */}
+      <AnimatePresence>
+        {toastMessage && (
+          <motion.div
+            initial={{ opacity: 0, y: 50, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 20, scale: 0.95 }}
+            onClick={() => setToastMessage(null)}
+            className="fixed bottom-32 left-4 right-4 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:w-full sm:max-w-md z-[300] bg-gray-950/95 border border-emerald-500/30 text-white p-4 rounded-2xl shadow-2xl flex items-center justify-between gap-3 backdrop-blur-md cursor-pointer hover:bg-gray-900 transition-colors"
+          >
+            <div className="flex items-center gap-3">
+              <div className="p-2 bg-emerald-500 rounded-xl text-white shrink-0">
+                <Sparkles className="w-5 h-5 animate-pulse" />
+              </div>
+              <p className="text-xs font-bold leading-normal">{toastMessage}</p>
+            </div>
+            <button 
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setToastMessage(null);
+              }}
+              className="p-1.5 text-gray-400 hover:text-white hover:bg-white/10 rounded-xl transition-colors shrink-0 cursor-pointer"
+            >
+              <X size={16} />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Hero Voice Assistant Modal */}
+      <HeroVoiceAssistant
+        isOpen={showVoiceAssistantModal}
+        onClose={() => setShowVoiceAssistantModal(false)}
+        language={language === 'ar' ? 'ar' : 'en'}
+        activeMeal={meal}
+        mealRatios={{
+          breakfast: breakfastIc,
+          lunch: lunchIc,
+          dinner: dinnerIc,
+          snack: snackIc
+        }}
+        onLogMealItems={handleLogVoiceMealItems}
+      />
+
+      {/* Google Health Connect SDK Modal */}
+      <GoogleHealthConnectorModal
+        isOpen={showGoogleHealthModal}
+        onClose={() => setShowGoogleHealthModal(false)}
+        language={language === 'ar' ? 'ar' : 'en'}
+        currentGlucoseReadings={history.map(h => ({ value: h.carbs, timestamp: Date.now(), type: h.meal }))}
+        currentInsulinDoses={[{ dose: Number(insulinDose) || 0, timestamp: Date.now(), type: 'rapid' }]}
+        onSyncReceived={handleGoogleHealthSync}
+      />
+
+      {/* Hidden offscreen container for high-quality PDF/Photo exporting */}
+      <div className="absolute left-[-9999px] top-[-9999px] overflow-hidden" aria-hidden="true">
+        <div 
+          id="sugar-report-capture-element" 
+          className="w-[1200px] p-12 font-sans space-y-8 rounded-3xl" 
+          style={{ 
+            backgroundColor: darkMode ? '#0f172a' : '#f8fafc', 
+            color: darkMode ? '#f1f5f9' : '#1e293b' 
+          }}
+          dir={isRtl ? 'rtl' : 'ltr'}
+        >
+          {/* Report Header */}
+          <div className="flex justify-between items-center border-b pb-6" style={{ borderColor: darkMode ? '#1e293b' : '#e2e8f0' }}>
+            <div className="flex items-center gap-4">
+              <div className="w-16 h-16 rounded-2xl flex items-center justify-center text-white shadow-lg" style={{ backgroundColor: '#10b981' }}>
+                <Activity className="w-9 h-9" />
+              </div>
+              <div>
+                <h1 className="text-3xl font-black leading-tight" style={{ color: darkMode ? '#ffffff' : '#1e293b' }}>
+                  {language === 'ar' ? reshapeArabic('تقرير سجلات السكري اليومي') : 'Daily Blood Sugar Log Report'}
+                </h1>
+                <p className="text-sm font-bold uppercase tracking-widest mt-1" style={{ color: '#10b981' }}>
+                  {language === 'ar' ? reshapeArabic('بوابة البطل - رفيق السكري الذكي والأول') : 'Hero Portal - Smart Diabetes Companion'}
+                </p>
+              </div>
+            </div>
+            <div className="text-end">
+              <p className="text-xs font-black uppercase tracking-widest" style={{ color: '#94a3b8' }}>
+                {language === 'ar' ? reshapeArabic('تاريخ التصدير') : 'Export Date'}
+              </p>
+              <p className="text-lg font-black mt-1" style={{ color: darkMode ? '#cbd5e1' : '#475569' }}>
+                {reshapeArabic(new Date().toLocaleDateString(language === 'ar' ? 'ar-EG' : 'en-US', {
+                  year: 'numeric',
+                  month: 'long',
+                  day: 'numeric'
+                }))}
+              </p>
+            </div>
+          </div>
+
+          {/* Patient Profile Card & Analytics */}
+          <div className="grid grid-cols-3 gap-6">
+            <div className="col-span-2 p-6 rounded-2xl border shadow-sm flex items-center gap-6" style={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0' }}>
+              <div className="w-16 h-16 rounded-2xl border shadow-sm overflow-hidden flex items-center justify-center shrink-0" style={{ backgroundColor: darkMode ? '#1e293b' : '#ecfdf5', borderColor: darkMode ? '#334155' : '#ffffff' }}>
+                {userImage ? (
+                  <img src={userImage} alt="Avatar" className="w-full h-full object-cover" />
+                ) : (
+                  <User className="w-8 h-8" style={{ color: '#10b981' }} />
+                )}
+              </div>
+              <div className="space-y-1.5 flex-1">
+                <div className="flex justify-between items-center">
+                  <h3 className="text-xl font-black leading-none" style={{ color: darkMode ? '#ffffff' : '#1e293b' }}>
+                    {language === 'ar' ? reshapeArabic(userName || 'بطل السكر') : (userName || 'Sugar Hero')}
+                  </h3>
+                  {userAge && (
+                    <span className="text-xs font-black px-2.5 py-1 rounded-lg" style={{ backgroundColor: darkMode ? '#064e3b' : '#ecfdf5', color: '#10b981' }}>
+                      {language === 'ar' ? reshapeArabic(`${userAge} سنة`) : `${userAge} years old`}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs font-bold" style={{ color: '#94a3b8' }}>
+                  <p style={{ color: darkMode ? '#cbd5e1' : '#64748b' }}>{language === 'ar' ? reshapeArabic(`معامل الكربوهيدرات (IC): ${icRatio}`) : `Carb Ratio (IC): ${icRatio}`}</p>
+                  <p style={{ color: darkMode ? '#cbd5e1' : '#64748b' }}>{language === 'ar' ? reshapeArabic(`حساسية الأنسولين (ISF): ${isfFactor}`) : `Insulin Sensitivity (ISF): ${isfFactor}`}</p>
+                  <p style={{ color: darkMode ? '#cbd5e1' : '#64748b' }}>{language === 'ar' ? reshapeArabic(`الوزن الحالي: ${userWeight || '-'} كجم`) : `Current Weight: ${userWeight || '-'} kg`}</p>
+                  <p style={{ color: darkMode ? '#cbd5e1' : '#64748b' }}>{language === 'ar' ? reshapeArabic(`موعد جرعة ديجلوديك: ${degludecTime}`) : `Basal (Degludec) Time: ${degludecTime}`}</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Analytics Card */}
+            {(() => {
+              const filteredData = logDateFilter 
+                ? dailyReadings.filter(r => r.date === logDateFilter)
+                : dailyReadings;
+              
+              const values: number[] = [];
+              filteredData.forEach(r => {
+                [
+                  'beforeBreakfast', 'afterBreakfast2h', 'beforeLunch', 'afterLunch2h',
+                  'beforeDinner', 'afterDinner2h', 'beforeBed', 'duringSleep'
+                ].forEach(field => {
+                  if (r[field as keyof DailyReading]) {
+                    const val = Number(r[field as keyof DailyReading]);
+                    if (!isNaN(val) && val > 0) values.push(val);
+                  }
+                });
+                if (r.extraReadings) {
+                  r.extraReadings.forEach(ex => {
+                    const val = Number(ex.mgdl);
+                    if (!isNaN(val) && val > 0) values.push(val);
+                  });
+                }
+              });
+
+              const count = values.length;
+              const avg = count > 0 ? Math.round(values.reduce((a, b) => a + b, 0) / count) : 0;
+              let status = language === 'ar' ? 'لا توجد بيانات' : 'No Data';
+              let statusHex = '#6b7280';
+              if (count > 0) {
+                if (avg < 60) { status = language === 'ar' ? 'انخفاض حاد' : 'Severe Low'; statusHex = '#ef4444'; }
+                else if (avg <= 90) { status = language === 'ar' ? 'منخفض' : 'Low'; statusHex = '#f59e0b'; }
+                else if (avg <= 140) { status = language === 'ar' ? 'نسبة مثالية' : 'Ideal Ratio'; statusHex = '#10b981'; }
+                else if (avg <= 180) { status = language === 'ar' ? 'جيد' : 'Good'; statusHex = '#10b981'; }
+                else if (avg <= 230) { status = language === 'ar' ? 'مرتفع متوسط' : 'Mid High'; statusHex = '#f59e0b'; }
+                else { status = language === 'ar' ? 'مرتفع حاد' : 'Severe High'; statusHex = '#ef4444'; }
+              }
+
+              return (
+                <div className="p-6 rounded-2xl border flex flex-col justify-between" style={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0' }}>
+                  <div className="flex justify-between items-center">
+                    <span className="text-xs font-black uppercase tracking-widest" style={{ color: '#94a3b8' }}>
+                      {language === 'ar' ? reshapeArabic('متوسط السكر') : 'Average Glucose'}
+                    </span>
+                    <span className="text-xs font-black px-2 py-0.5 rounded-lg" style={{ backgroundColor: darkMode ? '#334155' : '#f8fafc', color: statusHex }}>
+                      {language === 'ar' ? reshapeArabic(status) : status}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline gap-2 mt-2">
+                    <span className="text-4xl font-black" style={{ color: darkMode ? '#ffffff' : '#1e293b' }}>{avg || '-'}</span>
+                    <span className="text-xs font-bold" style={{ color: '#94a3b8' }}>mg/dL</span>
+                  </div>
+                  <p className="text-[10px] font-bold" style={{ color: '#94a3b8' }}>
+                    {language === 'ar' ? reshapeArabic(`بناءً على ${count} قياس مسجل`) : `Based on ${count} recorded values`}
+                  </p>
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* Table Report */}
+          <div className="overflow-hidden border shadow-sm rounded-2xl" style={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0' }}>
+            <table className="w-full text-[11px] text-center border-collapse">
+              <thead>
+                <tr className="font-black border-b" style={{ backgroundColor: darkMode ? '#064e3b' : '#ecfdf5', color: darkMode ? '#34d399' : '#047857', borderColor: darkMode ? '#064e3b' : '#e2e8f0' }}>
+                  <th className="p-3 border-r" style={{ borderColor: darkMode ? '#334155' : '#e2e8f0' }}>{reshapeArabic(t.date)}</th>
+                  <th className="p-3 border-r" style={{ borderColor: darkMode ? '#334155' : '#e2e8f0' }}>{reshapeArabic(t.beforeBreakfast)}</th>
+                  <th className="p-3 border-r" style={{ borderColor: darkMode ? '#334155' : '#e2e8f0' }}>{reshapeArabic(t.afterBreakfast2h)}</th>
+                  <th className="p-3 border-r" style={{ borderColor: darkMode ? '#334155' : '#e2e8f0' }}>{reshapeArabic(t.beforeLunch)}</th>
+                  <th className="p-3 border-r" style={{ borderColor: darkMode ? '#334155' : '#e2e8f0' }}>{reshapeArabic(t.afterLunch2h)}</th>
+                  <th className="p-3 border-r" style={{ borderColor: darkMode ? '#334155' : '#e2e8f0' }}>{reshapeArabic(t.beforeDinner)}</th>
+                  <th className="p-3 border-r" style={{ borderColor: darkMode ? '#334155' : '#e2e8f0' }}>{reshapeArabic(t.afterDinner2h)}</th>
+                  <th className="p-3 border-r" style={{ borderColor: darkMode ? '#334155' : '#e2e8f0' }}>{reshapeArabic(t.beforeBed)}</th>
+                  <th className="p-3 border-r" style={{ borderColor: darkMode ? '#334155' : '#e2e8f0' }}>{reshapeArabic(t.duringSleep)}</th>
+                  <th className="p-3">{reshapeArabic(t.notes)}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(logDateFilter 
+                  ? dailyReadings.filter(r => r.date === logDateFilter)
+                  : dailyReadings
+                ).slice(0, 15).map((reading) => (
+                  <tr key={reading.id} className="border-b" style={{ borderColor: darkMode ? '#1e293b' : '#f1f5f9' }}>
+                    <td className="p-3 border-r font-black" style={{ borderColor: darkMode ? '#334155' : '#f1f5f9', color: darkMode ? '#cbd5e1' : '#475569' }}>
+                      {reading.date}
+                    </td>
+                    {[
+                      'beforeBreakfast', 'afterBreakfast2h', 'beforeLunch', 'afterLunch2h',
+                      'beforeDinner', 'afterDinner2h', 'beforeBed', 'duringSleep'
+                    ].map((field) => {
+                      const val = reading[field as keyof DailyReading];
+                      return (
+                        <td key={field} className="p-3 border-r font-bold" style={{ borderColor: darkMode ? '#334155' : '#f1f5f9', color: darkMode ? '#ffffff' : '#1e293b' }}>
+                          {val || '-'}
+                        </td>
+                      );
+                    })}
+                    <td className="p-3 font-medium max-w-[150px] truncate" style={{ color: darkMode ? '#94a3b8' : '#64748b' }}>
+                      {reading.notes ? reshapeArabic(reading.notes) : '-'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {(logDateFilter 
+              ? dailyReadings.filter(r => r.date === logDateFilter)
+              : dailyReadings
+            ).length === 0 && (
+              <div className="p-10 text-center font-bold italic" style={{ color: '#94a3b8' }}>
+                {language === 'ar' ? reshapeArabic('لا توجد قراءات مسجلة') : 'No readings recorded'}
+              </div>
+            )}
+          </div>
+          
+          {/* Report Footer */}
+          <div className="flex justify-between items-center text-[10px] font-black uppercase tracking-widest pt-4 border-t" style={{ borderColor: darkMode ? '#1e293b' : '#f1f5f9', color: '#94a3b8' }}>
+            <p>{language === 'ar' ? reshapeArabic('بوابة البطل للسكر الذكية') : 'Sugar Hero Smart Portal'}</p>
+            <p>{language === 'ar' ? reshapeArabic('تم إنشاؤه عبر تطبيق بوابة البطل') : 'Generated via Hero Portal App'}</p>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
