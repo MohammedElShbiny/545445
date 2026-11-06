@@ -14,13 +14,18 @@ import {
   Flame, 
   Syringe, 
   ShieldCheck,
-  Send
+  Send,
+  Search,
+  Clock
 } from 'lucide-react';
 import { parseMealVoiceQuery, VoiceMealAnalysis } from '../services/geminiService';
+import { triggerImpactLight, triggerImpactMedium, triggerImpactHeavy, triggerNotificationSuccess, triggerSelectionChanged } from '../lib/haptics';
+import { secureStorage } from '../lib/storage';
 
 interface HeroVoiceAssistantProps {
   isOpen: boolean;
   onClose: () => void;
+  onOpen?: () => void;
   language: 'ar' | 'en';
   activeMeal: 'breakfast' | 'lunch' | 'dinner' | 'snack';
   mealRatios: {
@@ -29,12 +34,17 @@ interface HeroVoiceAssistantProps {
     dinner: number;
     snack: number;
   };
-  onLogMealItems: (items: Array<{ name: string; weight: number; carbsPer100g: number }>, mealType: string) => void;
+  onLogMealItems: (
+    items: Array<{ name: string; weight: number; carbsPer100g: number }>,
+    mealType: string,
+    capturedTimestamp?: string
+  ) => void;
 }
 
 export const HeroVoiceAssistant: React.FC<HeroVoiceAssistantProps> = ({
   isOpen,
   onClose,
+  onOpen,
   language,
   activeMeal,
   mealRatios,
@@ -47,13 +57,28 @@ export const HeroVoiceAssistant: React.FC<HeroVoiceAssistantProps> = ({
   const [assistantState, setAssistantState] = useState<'idle' | 'greeting' | 'listening' | 'analyzing' | 'result'>('idle');
   const [speechMuted, setSpeechMuted] = useState(false);
   const [selectedMeal, setSelectedMeal] = useState<'breakfast' | 'lunch' | 'dinner' | 'snack'>(activeMeal);
-  const [wakeWordEnabled, setWakeWordEnabled] = useState(true);
+  const [wakeWordEnabled, setWakeWordEnabled] = useState(() => {
+    const saved = secureStorage.getItem('hero_wake_word_enabled');
+    return saved === 'true';
+  });
   const [micPermissionDenied, setMicPermissionDenied] = useState(false);
+
+  useEffect(() => {
+    secureStorage.setItem('hero_wake_word_enabled', wakeWordEnabled.toString());
+  }, [wakeWordEnabled]);
 
   const recognitionRef = useRef<any>(null);
   const wakeWordRecognitionRef = useRef<any>(null);
 
+  const [customMealTime, setCustomMealTime] = useState<string>('');
+
   const currentRatio = mealRatios[selectedMeal] || 15;
+
+  useEffect(() => {
+    if (isOpen) {
+      setSelectedMeal(activeMeal);
+    }
+  }, [isOpen, activeMeal]);
 
   // Request Microphone Permission explicitly via Browser API
   const requestMicPermission = async (): Promise<boolean> => {
@@ -102,17 +127,34 @@ export const HeroVoiceAssistant: React.FC<HeroVoiceAssistantProps> = ({
       wakeRec.onresult = (event: any) => {
         for (let i = event.resultIndex; i < event.results.length; ++i) {
           const text = event.results[i][0].transcript.toLowerCase();
-          if (text.includes('hero') || text.includes('بطل') || text.includes('يا بطل')) {
+          if (
+            text.includes('hero') || 
+            text.includes('hiro') ||
+            text.includes('هيرو') || 
+            text.includes('هيروا') ||
+            text.includes('بطل') || 
+            text.includes('يا بطل') ||
+            text.includes('يا هيرو') ||
+            text.includes('sugar hero') ||
+            text.includes('سوكار هيرو') ||
+            text.includes('المساعد') ||
+            text.includes('assistant')
+          ) {
+            triggerImpactMedium();
             if (!isOpen) {
-              // Trigger assistant session
-              startVoiceSession();
+              onOpen?.();
+              setTimeout(() => {
+                startVoiceSession();
+              }, 300);
             }
           }
         }
       };
 
       wakeRec.onerror = () => {};
-      if (wakeWordEnabled) {
+      wakeRec.onend = () => {};
+
+      if (wakeWordEnabled && isOpen) {
         try {
           wakeRec.start();
         } catch (e) {}
@@ -127,7 +169,7 @@ export const HeroVoiceAssistant: React.FC<HeroVoiceAssistantProps> = ({
         } catch (e) {}
       }
     };
-  }, [language, wakeWordEnabled, isOpen]);
+  }, [language, wakeWordEnabled, isOpen, onOpen]);
 
   // Start Voice Assistant Session
   const startVoiceSession = async () => {
@@ -169,7 +211,7 @@ export const HeroVoiceAssistant: React.FC<HeroVoiceAssistantProps> = ({
       }
 
       const rec = new SpeechRecognition();
-      rec.continuous = false;
+      rec.continuous = true;
       rec.interimResults = true;
       rec.lang = language === 'ar' ? 'ar-SA' : 'en-US';
 
@@ -177,21 +219,29 @@ export const HeroVoiceAssistant: React.FC<HeroVoiceAssistantProps> = ({
         setIsListening(true);
         setAssistantState('listening');
         setMicPermissionDenied(false);
+        triggerImpactMedium();
       };
 
       rec.onresult = (event: any) => {
         let currentText = '';
-        for (let i = event.resultIndex; i < event.results.length; ++i) {
+        for (let i = 0; i < event.results.length; ++i) {
           currentText += event.results[i][0].transcript;
         }
         setTranscript(currentText);
       };
 
       rec.onerror = (err: any) => {
-        console.warn('Speech recognition error:', err);
-        setIsListening(false);
-        if (err?.error === 'not-allowed' || err?.error === 'service-not-allowed' || err?.isTrusted) {
+        const errType = err?.error;
+        // 'no-speech' and 'aborted' are benign non-critical events
+        if (errType === 'no-speech' || errType === 'aborted') {
+          return;
+        }
+
+        if (errType === 'not-allowed' || errType === 'service-not-allowed') {
           setMicPermissionDenied(true);
+          setIsListening(false);
+        } else {
+          setIsListening(false);
         }
       };
 
@@ -219,30 +269,83 @@ export const HeroVoiceAssistant: React.FC<HeroVoiceAssistantProps> = ({
     const textToProcess = (inputStr || transcript).trim();
     if (!textToProcess) return;
 
+    triggerImpactHeavy();
     stopListening();
+
+    // Auto-detect meal time from query if mentioned
+    const textLower = textToProcess.toLowerCase();
+    let targetMeal = selectedMeal;
+    if (textLower.includes('lunch') || textLower.includes('غداء') || textLower.includes('غدا')) {
+      targetMeal = 'lunch';
+    } else if (textLower.includes('dinner') || textLower.includes('عشاء') || textLower.includes('عشا')) {
+      targetMeal = 'dinner';
+    } else if (textLower.includes('breakfast') || textLower.includes('إفطار') || textLower.includes('افطار') || textLower.includes('فطور')) {
+      targetMeal = 'breakfast';
+    } else if (textLower.includes('snack') || textLower.includes('سناك') || textLower.includes('خفيفة')) {
+      targetMeal = 'snack';
+    }
+    setSelectedMeal(targetMeal);
+
     setAssistantState('analyzing');
     setIsProcessing(true);
 
-    const result = await parseMealVoiceQuery(textToProcess, selectedMeal, currentRatio, language);
+    const ratioForMeal = mealRatios[targetMeal] || 15;
+    const result = await parseMealVoiceQuery(textToProcess, targetMeal, ratioForMeal, language);
     
+    if (!result || !result.items || result.items.length === 0 || typeof result.totalCarbs !== 'number' || isNaN(result.totalCarbs) || result.totalCarbs <= 0) {
+      setIsProcessing(false);
+      const notFoundSpeech = language === 'ar' 
+        ? "عذراً، لم نتمكن من العثور على طعامك." 
+        : "Sorry, we can't find your food.";
+      speakText(notFoundSpeech);
+      setAssistantState('idle');
+      return;
+    }
+
     setIsProcessing(false);
     setAnalysisResult(result);
+    if (result.capturedTimestamp) {
+      const d = new Date(result.capturedTimestamp);
+      const hh = d.getHours().toString().padStart(2, '0');
+      const mm = d.getMinutes().toString().padStart(2, '0');
+      setCustomMealTime(`${hh}:${mm}`);
+    } else {
+      const d = new Date();
+      const hh = d.getHours().toString().padStart(2, '0');
+      const mm = d.getMinutes().toString().padStart(2, '0');
+      setCustomMealTime(`${hh}:${mm}`);
+    }
     setAssistantState('result');
 
-    // Speak out the calculated result
-    speakText(result.spokenSummary);
+    // Speak out calculated summary and ask user to choose/confirm meal time
+    const promptMealTimeSpeech = language === 'ar'
+      ? `${result.spokenSummary} يرجى اختيار وقت الوجبة للإضافة إلى الحاسبة.`
+      : `${result.spokenSummary} Please select your meal time to add to calculator.`;
+
+    speakText(promptMealTimeSpeech);
   };
 
   const handleConfirmAndLog = () => {
     if (!analysisResult || analysisResult.items.length === 0) return;
 
+    triggerNotificationSuccess();
     const formattedItems = analysisResult.items.map(item => ({
       name: item.name,
       weight: item.weightGrams || 100,
       carbsPer100g: item.carbsPer100g || (item.itemCarbs / (item.weightGrams || 100)) * 100
     }));
 
-    onLogMealItems(formattedItems, selectedMeal);
+    let finalTimestamp = analysisResult.capturedTimestamp || new Date().toISOString();
+    if (customMealTime) {
+      const [h, m] = customMealTime.split(':').map(Number);
+      if (!isNaN(h) && !isNaN(m)) {
+        const d = new Date(finalTimestamp);
+        d.setHours(h, m, 0, 0);
+        finalTimestamp = d.toISOString();
+      }
+    }
+
+    onLogMealItems(formattedItems, selectedMeal, finalTimestamp);
     onClose();
   };
 
@@ -390,35 +493,45 @@ export const HeroVoiceAssistant: React.FC<HeroVoiceAssistantProps> = ({
               <div>
                 <h4 className="text-lg font-black text-white">
                   {assistantState === 'greeting' && (language === 'ar' ? 'أهلاً يا بطل! ما هي وجبتك اليوم؟ 🍎' : 'Hello Hero! What is your meal? 🍎')}
-                  {assistantState === 'listening' && (language === 'ar' ? 'تحدث الآن... أنا أستمع إليك 🎙️' : 'Listening... Speak your meal now 🎙️')}
+                  {assistantState === 'listening' && (language === 'ar' ? 'تحدث ما تريد... ثم اضغط (بحـث 🔍)' : 'Speak what you want... then click (Search 🔍)')}
                   {assistantState === 'analyzing' && (language === 'ar' ? 'جاري تحليل الوجبة وحساب الأنسولين... ⚡' : 'Analyzing meal & calculating insulin... ⚡')}
                   {assistantState === 'result' && (language === 'ar' ? 'تم حساب الكربوهيدرات والجرعة بنجاح! 🎯' : 'Carbs & Insulin computed! 🎯')}
-                  {assistantState === 'idle' && (language === 'ar' ? 'اضغط على الميكروفون وقل وجبتك' : 'Tap the mic & speak your meal')}
+                  {assistantState === 'idle' && (language === 'ar' ? 'اضغط الميكروفون وتحدث، ثم اضغط بحث' : 'Tap mic, speak your query, then click Search')}
                 </h4>
                 <p className="text-xs text-slate-400 mt-1 max-w-xs mx-auto">
                   {language === 'ar' 
-                    ? 'مثال: "100 جرام تفاح و 46 جرام خبز أبيض"' 
-                    : 'Example: "100 grams of apple and 46 grams of white bread"'}
+                    ? 'الميكروفون يستمع مستمرًا دون انقطاع حتى تضغط على زر البحث 🔍' 
+                    : 'The microphone stays active until you click the Search button 🔍'}
                 </p>
               </div>
 
-              {/* Live Transcript / Input Field */}
+              {/* Live Transcript / Input Field with explicit Search button */}
               <div className="w-full space-y-2 pt-2">
-                <div className="relative">
-                  <input
-                    type="text"
-                    value={transcript}
-                    onChange={(e) => setTranscript(e.target.value)}
-                    placeholder={language === 'ar' ? 'سيظهر نص صوتك هنا أو اكتبه يدويًا...' : 'Your spoken text appears here or type manually...'}
-                    className="w-full p-3.5 pr-11 bg-slate-900 border border-slate-700 rounded-2xl text-sm font-bold text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
-                  />
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <input
+                      type="text"
+                      value={transcript}
+                      onChange={(e) => setTranscript(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          handleProcessMealText();
+                        }
+                      }}
+                      placeholder={language === 'ar' ? 'تحدث وسيكتب هنا، ثم اضغط بحث...' : 'Speak here, then click search...'}
+                      className="w-full p-3.5 px-4 bg-slate-900 border border-slate-700 rounded-2xl text-sm font-bold text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
                   <button
                     type="button"
                     onClick={() => handleProcessMealText()}
                     disabled={!transcript.trim() || isProcessing}
-                    className="absolute right-2 top-2 p-2 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-white rounded-xl transition-all cursor-pointer"
+                    className="py-3.5 px-4 sm:px-5 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 disabled:opacity-40 text-slate-950 font-black rounded-2xl transition-all cursor-pointer flex items-center gap-1.5 shadow-lg shrink-0 text-xs sm:text-sm border border-emerald-300/40"
+                    title={language === 'ar' ? 'البحث عن الوجبة وتحليلها' : 'Search & analyze meal'}
                   >
-                    <Send size={16} />
+                    <Search size={18} className="stroke-[2.5]" />
+                    <span>{language === 'ar' ? 'بحـث 🔍' : 'Search 🔍'}</span>
                   </button>
                 </div>
               </div>
@@ -489,21 +602,84 @@ export const HeroVoiceAssistant: React.FC<HeroVoiceAssistantProps> = ({
                   </div>
                 </div>
 
+                {/* Captured Timestamp Indicator */}
+                <div className="p-3 bg-emerald-950/40 border border-emerald-500/30 rounded-2xl flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Clock size={16} className="text-emerald-400 shrink-0" />
+                    <div>
+                      <span className="text-[10px] font-bold text-slate-300 block">
+                        {language === 'ar' ? 'توقيت الوجبة المستخرج:' : 'Captured Meal Time:'}
+                      </span>
+                      <span className="text-xs font-black text-emerald-300">
+                        {analysisResult.timeDisplayString || (analysisResult.capturedTimestamp ? new Date(analysisResult.capturedTimestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] text-slate-400 font-bold hidden sm:inline">
+                      {language === 'ar' ? 'تعديل:' : 'Edit:'}
+                    </span>
+                    <input
+                      type="time"
+                      value={customMealTime}
+                      onChange={(e) => setCustomMealTime(e.target.value)}
+                      className="bg-slate-900 border border-slate-700 text-emerald-300 text-xs font-extrabold px-2 py-1 rounded-xl focus:border-emerald-400 outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Meal Time Choice Selector */}
+                <div className="space-y-2 pt-2 border-t border-slate-800">
+                  <div className="flex items-center justify-between text-xs text-slate-300">
+                    <span className="font-extrabold flex items-center gap-1.5 text-emerald-400">
+                      <Clock size={15} />
+                      {language === 'ar' ? 'حدد وقت الوجبة / نوع الوجبة:' : 'Select Meal Time:'}
+                    </span>
+                    <span className="text-[10px] text-slate-400 font-medium">
+                      {language === 'ar' ? 'اختر الإفطار، الغداء، العشاء أو الخفيفة' : 'Choose Breakfast, Lunch, Dinner, or Snack'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {[
+                      { id: 'breakfast', labelAr: 'الإفطار 🌅', labelEn: 'Breakfast 🌅' },
+                      { id: 'lunch', labelAr: 'الغداء ☀️', labelEn: 'Lunch ☀️' },
+                      { id: 'dinner', labelAr: 'العشاء 🌙', labelEn: 'Dinner 🌙' },
+                      { id: 'snack', labelAr: 'خفيفة 🍎', labelEn: 'Snack 🍎' },
+                    ].map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedMeal(m.id as any);
+                          triggerSelectionChanged();
+                        }}
+                        className={`py-2 px-1 rounded-xl text-xs font-black transition-all cursor-pointer border ${
+                          selectedMeal === m.id
+                            ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow-md shadow-emerald-500/30 font-black scale-[1.02]'
+                            : 'bg-slate-900 text-slate-400 border-slate-800 hover:bg-slate-800 hover:text-white'
+                        }`}
+                      >
+                        {language === 'ar' ? m.labelAr : m.labelEn}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 {/* Log Button */}
                 <button
                   type="button"
                   onClick={handleConfirmAndLog}
-                  className="w-full py-3.5 px-4 bg-emerald-500 hover:bg-emerald-400 text-white rounded-2xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/30 transition-all cursor-pointer active:scale-[0.98]"
+                  className="w-full py-3.5 px-4 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/30 transition-all cursor-pointer active:scale-[0.98] border border-emerald-300/40"
                 >
                   <ShieldCheck size={18} className="shrink-0" />
                   <span className="truncate">
                     {language === 'ar' 
-                      ? `إضافة العناصر لحاسبة (${
+                      ? `حفظ الوجبة كـ (${
                           selectedMeal === 'breakfast' ? 'الإفطار' :
                           selectedMeal === 'lunch' ? 'الغداء' :
                           selectedMeal === 'dinner' ? 'العشاء' : 'الوجبة الخفيفة'
-                        })` 
-                      : `Log Items to ${selectedMeal.toUpperCase()}`}
+                        }) وإضافتها للحاسبة 🚀` 
+                      : `Save as ${selectedMeal.toUpperCase()} & Add to Calculator 🚀`}
                   </span>
                 </button>
               </motion.div>

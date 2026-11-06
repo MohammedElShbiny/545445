@@ -71,6 +71,44 @@
     will-change: auto;
     backface-visibility: hidden;
   }
+
+  /* Glucose Trend Arrow Animations */
+  @keyframes trendDoubleDown {
+    0%, 100% { transform: translateY(0) scale(1); }
+    50% { transform: translateY(4px) scale(1.15); }
+  }
+  @keyframes trendDown {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(2.5px); }
+  }
+  @keyframes trendFlat {
+    0%, 100% { transform: scale(1) translateX(0); }
+    50% { transform: scale(1.1) translateX(1.5px); }
+  }
+  @keyframes trendUp {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-2.5px); }
+  }
+  @keyframes trendDoubleUp {
+    0%, 100% { transform: translateY(0) scale(1); }
+    50% { transform: translateY(-4px) scale(1.15); }
+  }
+
+  .animate-trend-double-down {
+    animation: trendDoubleDown 0.75s infinite ease-in-out;
+  }
+  .animate-trend-down {
+    animation: trendDown 1.3s infinite ease-in-out;
+  }
+  .animate-trend-flat {
+    animation: trendFlat 1.8s infinite ease-in-out;
+  }
+  .animate-trend-up {
+    animation: trendUp 1.3s infinite ease-in-out;
+  }
+  .animate-trend-double-up {
+    animation: trendDoubleUp 0.75s infinite ease-in-out;
+  }
 }
 
 body {

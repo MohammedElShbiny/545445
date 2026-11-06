@@ -1,169 +1,217 @@
 import React, { useState } from 'react';
-import { Activity, Bluetooth, CheckCircle2, AlertCircle, Save, HardDrive } from 'lucide-react';
-import Isens from '../lib/IsensPlugin';
-import { saveReadingsToAndroidDataFolder } from '../lib/androidDataStorage';
+import { Bluetooth, RefreshCw, CheckCircle2, AlertCircle, Search, Smartphone } from 'lucide-react';
+import { isensService } from '../services/isensService';
+import { IsensDevice, IsensReading } from '../lib/IsensPlugin';
+import { motion, AnimatePresence } from 'motion/react';
+import { cn } from '../lib/utils';
 
 interface IsensDeviceConnectorProps {
-  language: 'ar' | 'en';
-  onImportReadings?: (readings: Array<{ value: number; timestamp: number }>) => void;
+  language: 'en' | 'ar';
+  onImportReadings: (readings: IsensReading[]) => void;
 }
 
-export default function IsensDeviceConnector({ language, onImportReadings }: IsensDeviceConnectorProps) {
-  const [status, setStatus] = useState<'idle' | 'scanning' | 'connected' | 'error'>('idle');
-  const [readings, setReadings] = useState<Array<{ value: number; timestamp: number }>>([]);
-  const [errorMessage, setErrorMessage] = useState<string>('');
-  const [saveSuccessMessage, setSaveSuccessMessage] = useState<string>('');
+const IsensDeviceConnector: React.FC<IsensDeviceConnectorProps> = ({ language, onImportReadings }) => {
+  const [isScanning, setIsScanning] = useState(false);
+  const [isConnecting, setIsConnecting] = useState(false);
+  const [isFetching, setIsFetching] = useState(false);
+  const [devices, setDevices] = useState<IsensDevice[]>([]);
+  const [connectedDevice, setConnectedDevice] = useState<IsensDevice | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const handleScanAndConnect = async () => {
+  const t = {
+    title: language === 'ar' ? 'جهاز i-SENS' : 'i-SENS Device',
+    description: language === 'ar' ? 'اتصل بجهاز CareSens N Premier عبر البلوتوث' : 'Connect to CareSens N Premier via Bluetooth',
+    scan: language === 'ar' ? 'بحث عن أجهزة' : 'Scan for Devices',
+    scanning: language === 'ar' ? 'جاري البحث...' : 'Scanning...',
+    connect: language === 'ar' ? 'اتصال' : 'Connect',
+    connecting: language === 'ar' ? 'جاري الاتصال...' : 'Connecting...',
+    connected: language === 'ar' ? 'متصل' : 'Connected',
+    import: language === 'ar' ? 'استيراد البيانات' : 'Import Data',
+    importing: language === 'ar' ? 'جاري الاستيراد...' : 'Importing...',
+    noDevices: language === 'ar' ? 'لم يتم العثور على أجهزة' : 'No devices found',
+    error: language === 'ar' ? 'حدث خطأ' : 'An error occurred',
+  };
+
+  const handleScan = async () => {
+    setIsScanning(true);
+    setDevices([]);
+    setError(null);
+    
+    let listener: any = null;
     try {
-      setErrorMessage('');
-      setSaveSuccessMessage('');
-      setStatus('scanning');
-      
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error('TIMEOUT')), 30000);
+      listener = await isensService.onDevicesDiscovered((discoveredDevices) => {
+        setDevices(discoveredDevices);
       });
+      
+      await isensService.startScan();
+      
+      // Stop scanning automatically after 10 seconds to save power
+      setTimeout(async () => {
+        setIsScanning(false);
+        await isensService.stopScan();
+        if (listener) listener.remove();
+      }, 10000);
 
-      let scanResult;
-      try {
-        scanResult = await Promise.race([
-          Isens.startScan(),
-          timeoutPromise
-        ]);
-      } catch (raceError: any) {
-        if (raceError.message === 'TIMEOUT') {
-          setStatus('idle');
-          setErrorMessage(language === 'ar' ? 'انتهت مهلة البحث. لم يتم العثور على أجهزة خلال 30 ثانية.' : 'Scan timed out. No devices found within 30 seconds.');
-          return;
-        }
-        throw raceError;
-      }
-      
-      if (scanResult.status === 'cancelled') {
-        setStatus('idle');
-        return;
-      }
-      
-      const connectResult = await Isens.connectToDevice({ deviceId: 'CareSens-N-Premier-BLE' });
-      if (connectResult.status === 'connected') {
-        setStatus('connected');
-        
-        try {
-          const data = await Isens.getLatestReadings();
-          setReadings(data.readings);
-        } catch (readError: any) {
-          console.warn("Readings error:", readError);
-          setErrorMessage(readError.message);
-        }
-      }
-    } catch (error: any) {
-      console.error("Bluetooth Error:", error);
-      setStatus('error');
-      setErrorMessage(error.message || (language === 'ar' ? 'فشل الاتصال بجهاز iSens' : 'Failed to connect to iSens device'));
+    } catch (err: any) {
+      setError(err.message || t.error);
+      setIsScanning(false);
+      if (listener) listener.remove();
     }
   };
 
-  const handleSaveToAppDataFolder = async () => {
-    if (readings.length === 0) return;
+  const handleConnect = async (device: IsensDevice) => {
+    setIsConnecting(true);
+    setError(null);
     try {
-      if (onImportReadings) {
-        onImportReadings(readings);
+      const success = await isensService.connectToDevice(device.address);
+      if (success) {
+        setConnectedDevice(device);
+      } else {
+        setError(t.error);
       }
-      setSaveSuccessMessage(
-        language === 'ar'
-          ? 'تم حفظ القراءات بنجاح في سجلات التطبيق ومجلد بيانات أندرويد!'
-          : 'Readings saved successfully to app logs and Android data folder!'
-      );
-      setTimeout(() => setSaveSuccessMessage(''), 5000);
-    } catch (e: any) {
-      setErrorMessage(e.message || (language === 'ar' ? 'فشل الحفظ في مجلد البيانات' : 'Failed to save to data folder'));
+    } catch (err: any) {
+      setError(err.message || t.error);
+    } finally {
+      setIsConnecting(false);
+    }
+  };
+
+  const handleSync = async () => {
+    setIsFetching(true);
+    setError(null);
+    try {
+      const readings = await isensService.fetchReadings();
+      onImportReadings(readings);
+    } catch (err: any) {
+      setError(err.message || t.error);
+    } finally {
+      setIsFetching(false);
     }
   };
 
   return (
-    <div className="neumorphic-card p-6 rounded-3xl space-y-6">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center">
-            <Activity className="w-5 h-5 text-blue-600" />
-          </div>
-          <div>
-            <h2 className="text-xl font-bold">
-              {language === 'ar' ? 'جهاز قياس السكر (iSens / CareSens)' : 'iSens / CareSens Glucose Meter'}
-            </h2>
-            <p className="text-xs text-gray-500">
-              {language === 'ar' ? 'ربط مباشر عبر البلوتوث وحفظ محلي بدون سيرفر' : 'Direct BLE pairing & local storage without server'}
-            </p>
-          </div>
+    <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-100 overflow-hidden relative">
+      <div className="flex items-center gap-4 mb-6">
+        <div className="w-12 h-12 rounded-2xl bg-blue-50 flex items-center justify-center">
+          <Bluetooth className="w-6 h-6 text-blue-600" />
         </div>
-        <div className={`px-3 py-1 rounded-full text-xs font-bold ${
-          status === 'connected' ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-500'
-        }`}>
-          {status === 'connected' 
-            ? (language === 'ar' ? 'متصل' : 'Connected')
-            : (language === 'ar' ? 'غير متصل' : 'Disconnected')}
+        <div>
+          <h3 className="text-xl font-bold text-slate-900">{t.title}</h3>
+          <p className="text-sm text-slate-500">{t.description}</p>
         </div>
       </div>
-      
-      <div className="flex flex-col sm:flex-row gap-4">
-        <button
-          onClick={handleScanAndConnect}
-          disabled={status === 'scanning'}
-          className="flex-1 neumorphic-button-active py-4 rounded-xl flex items-center justify-center gap-2 font-bold text-blue-700 disabled:opacity-50"
-        >
-          {status === 'scanning' ? (
-            <Activity className="w-5 h-5 animate-spin" />
-          ) : (
-            <Bluetooth className="w-5 h-5" />
-          )}
-          {status === 'scanning' 
-            ? (language === 'ar' ? 'جاري البحث عن جهاز iSens...' : 'Scanning for iSens Meter...') 
-            : (language === 'ar' ? 'البحث وإقران جهاز iSens' : 'Scan & Pair iSens Device')}
-        </button>
-      </div>
 
-      {(status === 'error' || errorMessage) && (
-        <div className="p-4 bg-red-50 rounded-2xl border border-red-200 flex items-start gap-3">
-          <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0" />
-          <p className="text-red-800 text-sm font-medium">
-            {errorMessage || (language === 'ar' ? 'فشل الاتصال بجهاز iSens' : 'Failed to connect to iSens device.')}
-          </p>
-        </div>
-      )}
-
-      {saveSuccessMessage && (
-        <div className="p-4 bg-emerald-50 rounded-2xl border border-emerald-200 flex items-start gap-3">
-          <CheckCircle2 className="w-5 h-5 text-emerald-600 flex-shrink-0" />
-          <p className="text-emerald-800 text-sm font-medium">{saveSuccessMessage}</p>
-        </div>
-      )}
-
-      {readings.length > 0 && (
-        <div className="space-y-4 pt-2 border-t border-gray-100">
-          <div className="flex items-center justify-between">
-            <h3 className="font-bold text-gray-700 flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-              {language === 'ar' ? 'قراءات الجهاز المستلمة' : 'Received Device Readings'}
-            </h3>
+      <AnimatePresence mode="wait">
+        {!connectedDevice ? (
+          <motion.div
+            key="scan-view"
+            initial={{ opacity: 0, x: 20 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -20 }}
+            className="space-y-4"
+          >
             <button
-              onClick={handleSaveToAppDataFolder}
-              className="px-4 py-2 bg-emerald-600 text-white rounded-xl text-xs font-bold flex items-center gap-2 hover:bg-emerald-700 transition"
+              onClick={handleScan}
+              disabled={isScanning}
+              className={cn(
+                "w-full py-4 rounded-2xl font-bold flex items-center justify-center gap-2 transition-all",
+                isScanning ? "bg-slate-100 text-slate-400" : "bg-blue-600 text-white hover:bg-blue-700 shadow-lg shadow-blue-200"
+              )}
             >
-              <HardDrive className="w-4 h-4" />
-              {language === 'ar' ? 'حفظ السجل في مجلد البيانات (Android)' : 'Save Log to Android Data Folder'}
+              {isScanning ? (
+                <>
+                  <RefreshCw className="w-5 h-5 animate-spin" />
+                  {t.scanning}
+                </>
+              ) : (
+                <>
+                  <Search className="w-5 h-5" />
+                  {t.scan}
+                </>
+              )}
             </button>
-          </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            {readings.map((r, i) => (
-              <div key={i} className="bg-blue-50 p-3 rounded-xl border border-blue-100 flex justify-between items-center">
-                <span className="font-black text-blue-700 text-base">{r.value} mg/dL</span>
-                <span className="text-xs text-blue-600/70">{new Date(r.timestamp).toLocaleTimeString()}</span>
+            <div className="space-y-2 max-h-48 overflow-y-auto">
+              {devices.map((device) => (
+                <button
+                  key={device.address}
+                  onClick={() => handleConnect(device)}
+                  disabled={isConnecting}
+                  className="w-full p-4 rounded-xl border border-slate-100 hover:border-blue-200 hover:bg-blue-50/50 flex items-center justify-between group transition-all"
+                >
+                  <div className="flex items-center gap-3">
+                    <Smartphone className="w-5 h-5 text-slate-400 group-hover:text-blue-500" />
+                    <div className="text-left">
+                      <div className="font-semibold text-slate-900">{device.name || 'Unknown Device'}</div>
+                      <div className="text-xs text-slate-400 font-mono">{device.address}</div>
+                    </div>
+                  </div>
+                  <CheckCircle2 className="w-5 h-5 text-slate-200 group-hover:text-blue-500" />
+                </button>
+              ))}
+            </div>
+          </motion.div>
+        ) : (
+          <motion.div
+            key="connected-view"
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="space-y-4"
+          >
+            <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full bg-emerald-500 flex items-center justify-center">
+                  <CheckCircle2 className="w-6 h-6 text-white" />
+                </div>
+                <div>
+                  <div className="font-bold text-emerald-900">{t.connected}</div>
+                  <div className="text-sm text-emerald-600">{connectedDevice.name}</div>
+                </div>
               </div>
-            ))}
-          </div>
-        </div>
+              <button 
+                onClick={() => setConnectedDevice(null)}
+                className="text-xs font-bold text-emerald-700 bg-white/50 px-3 py-1 rounded-lg hover:bg-white"
+              >
+                {language === 'ar' ? 'تغيير' : 'Change'}
+              </button>
+            </div>
+
+            <button
+              onClick={handleSync}
+              disabled={isFetching}
+              className={cn(
+                "w-full py-4 rounded-2xl font-bold flex items-center justify-center gap-2 transition-all",
+                isFetching ? "bg-slate-100 text-slate-400" : "bg-emerald-600 text-white hover:bg-emerald-700 shadow-lg shadow-emerald-200"
+              )}
+            >
+              {isFetching ? (
+                <>
+                  <RefreshCw className="w-5 h-5 animate-spin" />
+                  {t.importing}
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="w-5 h-5" />
+                  {t.import}
+                </>
+              )}
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {error && (
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="mt-4 p-3 rounded-xl bg-red-50 border border-red-100 flex items-center gap-2 text-red-600 text-sm font-medium"
+        >
+          <AlertCircle className="w-4 h-4 flex-shrink-0" />
+          {error}
+        </motion.div>
       )}
     </div>
   );
-}
+};
+
+export default IsensDeviceConnector;

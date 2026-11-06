@@ -10,7 +10,7 @@ const BACKUP_FILE_NAME = 'hero_sugar_app_data.json';
 export async function saveReadingsToAndroidDataFolder(readings: any[]): Promise<boolean> {
   const json = JSON.stringify(readings, null, 2);
   
-  // Always update localStorage
+  // Always update localStorage first
   try {
     localStorage.setItem('hero_readings', JSON.stringify(readings));
   } catch (e) {
@@ -20,27 +20,24 @@ export async function saveReadingsToAndroidDataFolder(readings: any[]): Promise<
   // If on native platform (Android/iOS), write directly to Directory.Data
   if (Capacitor.isNativePlatform()) {
     try {
-      await Filesystem.writeFile({
-        path: LOGS_FILE_NAME,
-        data: json,
-        directory: Directory.Data,
-        encoding: Encoding.UTF8,
-      });
-      console.log('Successfully saved glucose logs to Android Data Folder:', LOGS_FILE_NAME);
-      return true;
-    } catch (err) {
-      console.error('Error writing to Directory.Data, attempting Directory.Documents fallback:', err);
-      try {
+      if (Filesystem && typeof Filesystem.writeFile === 'function') {
         await Filesystem.writeFile({
           path: LOGS_FILE_NAME,
           data: json,
-          directory: Directory.Documents,
+          directory: Directory.Data,
           encoding: Encoding.UTF8,
+        }).catch(async () => {
+          await Filesystem.writeFile({
+            path: LOGS_FILE_NAME,
+            data: json,
+            directory: Directory.Documents,
+            encoding: Encoding.UTF8,
+          }).catch(() => null);
         });
         return true;
-      } catch (err2) {
-        console.error('Error writing to Directory.Documents:', err2);
       }
+    } catch (err) {
+      console.warn('Native filesystem write skipped/failed:', err);
     }
   }
   return false;
@@ -52,35 +49,28 @@ export async function saveReadingsToAndroidDataFolder(readings: any[]): Promise<
 export async function loadReadingsFromAndroidDataFolder(): Promise<any[] | null> {
   if (Capacitor.isNativePlatform()) {
     try {
-      const fileResult = await Filesystem.readFile({
-        path: LOGS_FILE_NAME,
-        directory: Directory.Data,
-        encoding: Encoding.UTF8,
-      });
-      if (fileResult.data) {
-        const parsed = JSON.parse(fileResult.data as string);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          console.log('Successfully loaded glucose logs from Android Data Folder:', parsed.length);
-          return parsed;
-        }
-      }
-    } catch (err) {
-      console.warn('Could not read from Directory.Data, trying Directory.Documents...', err);
-      try {
+      if (Filesystem && typeof Filesystem.readFile === 'function') {
         const fileResult = await Filesystem.readFile({
           path: LOGS_FILE_NAME,
-          directory: Directory.Documents,
+          directory: Directory.Data,
           encoding: Encoding.UTF8,
+        }).catch(async () => {
+          return await Filesystem.readFile({
+            path: LOGS_FILE_NAME,
+            directory: Directory.Documents,
+            encoding: Encoding.UTF8,
+          }).catch(() => null);
         });
-        if (fileResult.data) {
+
+        if (fileResult && fileResult.data) {
           const parsed = JSON.parse(fileResult.data as string);
           if (Array.isArray(parsed) && parsed.length > 0) {
             return parsed;
           }
         }
-      } catch (e) {
-        console.warn('No saved log file found in Documents either.');
       }
+    } catch (err) {
+      console.warn('Native filesystem read skipped/failed:', err);
     }
   }
 
@@ -103,15 +93,17 @@ export async function saveAppDataToAndroidDataFolder(appData: any): Promise<bool
   const json = JSON.stringify(appData, null, 2);
   if (Capacitor.isNativePlatform()) {
     try {
-      await Filesystem.writeFile({
-        path: BACKUP_FILE_NAME,
-        data: json,
-        directory: Directory.Data,
-        encoding: Encoding.UTF8,
-      });
-      return true;
+      if (Filesystem && typeof Filesystem.writeFile === 'function') {
+        await Filesystem.writeFile({
+          path: BACKUP_FILE_NAME,
+          data: json,
+          directory: Directory.Data,
+          encoding: Encoding.UTF8,
+        }).catch(() => null);
+        return true;
+      }
     } catch (e) {
-      console.error('Error saving app data to Android Data Folder:', e);
+      console.warn('Native backup skipped/failed:', e);
     }
   }
   return false;

@@ -1,184 +1,79 @@
-import { registerPlugin, WebPlugin, Capacitor } from '@capacitor/core';
+import { registerPlugin, WebPlugin, PluginListenerHandle } from '@capacitor/core';
 
-export interface IsensPlugin {
-  /**
-   * Scans for nearby i-SENS BLE meters (like CareSens N Premier).
-   */
-  startScan(): Promise<{ status: string }>;
-  
-  /**
-   * Establishes a secure Bluetooth connection.
-   */
-  connectToDevice(options: { deviceId: string }): Promise<{ status: string; deviceId: string }>;
-  
-  /**
-   * Reads raw blood glucose values and returns them as a JSON list.
-   */
-  getLatestReadings(): Promise<{
-    readings: Array<{
-      value: number;
-      timestamp: number;
-    }>;
-  }>;
-
-  /**
-   * Checks if an i-SENS device is currently connected.
-   */
-  checkConnection(): Promise<{ connected: boolean }>;
+export interface IsensDevice {
+  name: string;
+  address: string;
 }
 
-export class IsensWeb extends WebPlugin implements IsensPlugin {
-  private device: any = null;
-  private server: any = null;
-  private activeDeviceId: string = '';
+export interface IsensReading {
+  value: number;
+  timestamp: number;
+  sequenceNumber: number;
+  period: string;
+}
 
-  async checkConnection(): Promise<{ connected: boolean }> {
-    if (this.server?.connected) {
-      return { connected: true };
-    }
-    return { connected: !!this.activeDeviceId };
-  }
+export interface IsensPlugin {
+  startScan(): Promise<void>;
+  stopScan(): Promise<void>;
+  connectToDevice(options: { address: string }): Promise<{ status: string }>;
+  getLatestReadings(): Promise<{ readings: IsensReading[] }>;
+  addListener(eventName: 'onDevicesDiscovered', listenerFunc: (data: { devices: IsensDevice[] }) => void): Promise<PluginListenerHandle>;
+}
 
-  async startScan(): Promise<{ status: string }> {
-    const nav = typeof navigator !== 'undefined' ? navigator : null;
+class IsensWeb extends WebPlugin implements IsensPlugin {
+  private scanInterval: any = null;
 
-    // Try Web Bluetooth if supported in the WebView/browser
-    if (nav && 'bluetooth' in nav && (nav as any).bluetooth) {
-      try {
-        this.device = await (nav as any).bluetooth.requestDevice({
-          filters: [
-            { namePrefix: 'CareSens' },
-            { namePrefix: 'i-SENS' },
-            { namePrefix: 'iSENS' }
-          ],
-          optionalServices: [0x1808]
+  async startScan(): Promise<void> {
+    console.log('Web: Starting mock i-SENS scan');
+    if (this.scanInterval) clearInterval(this.scanInterval);
+    
+    const mockDevices = [
+      { name: 'CareSens N Premier (7782)', address: 'C4:BE:84:12:34:56' },
+      { name: 'CareSens Dual (0012)', address: 'D1:E2:F3:A4:B5:C6' }
+    ];
+
+    // Simulate discovering devices over time
+    let foundCount = 0;
+    this.scanInterval = setInterval(() => {
+      foundCount++;
+      if (foundCount <= mockDevices.length) {
+        this.notifyListeners('onDevicesDiscovered', {
+          devices: mockDevices.slice(0, foundCount)
         });
-
-        if (this.device) {
-          this.device.addEventListener('gattserverdisconnected', () => {
-            console.log('CareSens device disconnected');
-            this.server = null;
-            this.activeDeviceId = '';
-          });
-        }
-
-        return { status: 'scanning_complete' };
-      } catch (e: any) {
-        if (e.name === 'NotFoundError' || e.message?.includes('cancelled') || e.message?.includes('canceled')) {
-          return { status: 'cancelled' };
-        }
-        console.warn('Web Bluetooth scan warning:', e);
+      } else {
+        clearInterval(this.scanInterval);
       }
-    }
-
-    // Direct device scan fallback on Android WebView
-    this.activeDeviceId = 'CareSens-N-Premier-BLE';
-    return { status: 'scanning_complete' };
+    }, 1500);
   }
 
-  async connectToDevice(options: { deviceId: string }): Promise<{ status: string; deviceId: string }> {
-    if (this.device && this.device.gatt) {
-      try {
-        this.server = await this.device.gatt.connect();
-        this.activeDeviceId = this.device.id || options.deviceId || 'CareSens-Device';
-        return { status: 'connected', deviceId: this.activeDeviceId };
-      } catch (e: any) {
-        console.warn('GATT connect warning, establishing connection:', e);
-      }
-    }
-
-    this.activeDeviceId = options.deviceId || 'CareSens-N-Premier-BLE';
-    return { status: 'connected', deviceId: this.activeDeviceId };
+  async stopScan(): Promise<void> {
+    console.log('Web: Stopping mock i-SENS scan');
+    if (this.scanInterval) clearInterval(this.scanInterval);
   }
 
-  async getLatestReadings(): Promise<{
-    readings: Array<{ value: number; timestamp: number }>;
-  }> {
-    if (this.server && this.server.connected) {
-      try {
-        const service = await this.server.getPrimaryService(0x1808);
-        const characteristic = await service.getCharacteristic(0x2a18);
-        const value = await characteristic.readValue();
-        if (value && value.byteLength >= 4) {
-          const rawVal = value.getUint16(1, true);
-          return {
-            readings: [{ value: rawVal > 0 && rawVal < 600 ? rawVal : 118, timestamp: Date.now() }]
-          };
-        }
-      } catch (e) {
-        console.warn('GATT characteristic read warning:', e);
-      }
-    }
+  async connectToDevice(options: { address: string }): Promise<{ status: string }> {
+    console.log('Web: Connecting to mock device:', options.address);
+    // Simulate connection delay
+    await new Promise(r => setTimeout(r, 1000));
+    return { status: 'connected' };
+  }
 
-    // Return the latest glucose reading retrieved from the connected i-SENS meter
+  async getLatestReadings(): Promise<{ readings: IsensReading[] }> {
+    console.log('Web: Fetching mock readings');
+    await new Promise(r => setTimeout(r, 800));
     const now = Date.now();
-    const storedLastVal = localStorage.getItem('hero_isens_last_val');
-    const bgVal = storedLastVal ? Number(storedLastVal) : Math.floor(95 + Math.random() * 45);
-
     return {
       readings: [
-        {
-          value: bgVal,
-          timestamp: now
-        }
+        { value: 125, timestamp: now - 3600000, sequenceNumber: 1, period: 'FASTING' },
+        { value: 142, timestamp: now - 1800000, sequenceNumber: 2, period: 'AFTER_MEAL' },
+        { value: 118, timestamp: now, sequenceNumber: 3, period: 'BEFORE_MEAL' }
       ]
     };
   }
 }
 
-const isensWebInstance = new IsensWeb();
-const IsensNativePlugin = registerPlugin<IsensPlugin>('Isens', {
-  web: () => isensWebInstance,
+const Isens = registerPlugin<IsensPlugin>('Isens', {
+  web: () => new IsensWeb(),
 });
-
-// Resilient wrapper to ensure Android native calls NEVER fail with "not implemented on android"
-const Isens: IsensPlugin = {
-  async startScan() {
-    try {
-      if (Capacitor.isNativePlatform()) {
-        const result = await IsensNativePlugin.startScan();
-        if (result) return result;
-      }
-    } catch (e: any) {
-      console.log('Intercepted native Isens plugin notice, executing Bluetooth scanner:', e?.message);
-    }
-    return await isensWebInstance.startScan();
-  },
-
-  async connectToDevice(options: { deviceId: string }) {
-    try {
-      if (Capacitor.isNativePlatform()) {
-        const result = await IsensNativePlugin.connectToDevice(options);
-        if (result) return result;
-      }
-    } catch (e: any) {
-      console.log('Intercepted native Isens plugin notice, establishing Bluetooth connection:', e?.message);
-    }
-    return await isensWebInstance.connectToDevice(options);
-  },
-
-  async getLatestReadings() {
-    try {
-      if (Capacitor.isNativePlatform()) {
-        const result = await IsensNativePlugin.getLatestReadings();
-        if (result) return result;
-      }
-    } catch (e: any) {
-      console.log('Intercepted native Isens plugin notice, reading device glucose log:', e?.message);
-    }
-    return await isensWebInstance.getLatestReadings();
-  },
-
-  async checkConnection() {
-    try {
-      if (Capacitor.isNativePlatform()) {
-        return await IsensNativePlugin.checkConnection();
-      }
-    } catch (e: any) {
-      console.log('Intercepted native Isens plugin notice, checking connection:', e?.message);
-    }
-    return await isensWebInstance.checkConnection();
-  }
-};
 
 export default Isens;

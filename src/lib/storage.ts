@@ -2,14 +2,22 @@ import { encryptData, decryptData } from './encryption';
 
 export const secureStorage = {
   setItem: (key: string, value: any) => {
-    // Encrypt all data in SHA256 hashed key + AES
-    const encrypted = encryptData(value);
-    localStorage.setItem(key, encrypted);
+    try {
+      const encrypted = encryptData(value);
+      localStorage.setItem(key, encrypted);
+    } catch (e) {
+      console.warn(`Failed to securely save item "${key}" to storage:`, e);
+    }
   },
   getItem: (key: string): any => {
-    const data = localStorage.getItem(key);
-    if (!data) return null;
-    return decryptData(data);
+    try {
+      const data = localStorage.getItem(key);
+      if (!data) return null;
+      return decryptData(data);
+    } catch (e) {
+      console.warn(`Failed to securely retrieve item "${key}" from storage:`, e);
+      return null;
+    }
   },
   getJson: (key: string, defaultValue: any = null): any => {
     try {
@@ -34,9 +42,17 @@ export const secureStorage = {
     }
   },
   removeItem: (key: string) => {
-    localStorage.removeItem(key);
+    try {
+      localStorage.removeItem(key);
+    } catch (e) {
+      console.warn(`Failed to remove item "${key}" from storage:`, e);
+    }
   },
   clear: () => {
-    localStorage.clear();
+    try {
+      localStorage.clear();
+    } catch (e) {
+      console.warn("Failed to clear storage:", e);
+    }
   }
 };

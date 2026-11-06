@@ -325,13 +325,9 @@ class SecretLogger {
     };
 
     this.logs.unshift(newLog); // newest first
-    if (this.logs.length > 1000) {
-      this.logs.pop(); // limit to 1000 logs
+    if (this.logs.length > 100) {
+      this.logs.pop(); // limit to 100 logs for lightweight memory footprint
     }
-
-    try {
-      sessionStorage.setItem('hero_secret_logs', JSON.stringify(this.logs.slice(0, 300)));
-    } catch {}
 
     this.listeners.forEach(fn => fn(newLog));
     return newLog.id;
@@ -363,4 +359,4 @@ class SecretLogger {
 }
 
 export const secretLogger = new SecretLogger();
-secretLogger.init();
+// Do not auto-init on boot to save memory on lower-end devices; call secretLogger.init() only when God Mode is explicitly opened.

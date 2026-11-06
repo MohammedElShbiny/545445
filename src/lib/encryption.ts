@@ -1,7 +1,7 @@
 import CryptoJS from 'crypto-js';
 
-// The app has its own key
-const APP_SECRET = 'HERO_DIABETES_SUPER_SECRET_KEY_2026';
+// The app secret should come from environment variables for security
+const APP_SECRET = import.meta.env.VITE_APP_SECRET || 'HERO_DIABETES_SUPER_SECRET_KEY_2026';
 // We double hash it (SHA256) for the encryption key as requested
 const ENCRYPTION_KEY = CryptoJS.SHA256(CryptoJS.SHA256(APP_SECRET)).toString();
 

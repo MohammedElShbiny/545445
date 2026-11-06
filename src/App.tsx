@@ -3,15 +3,28 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef, useMemo } from 'react';
-import jsPDF from 'jspdf';
-import html2canvas from 'html2canvas';
+import React, { useState, useEffect, useRef, useMemo, Suspense, lazy } from 'react';
 import { secureStorage } from './lib/storage';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import { scheduleNotifications } from './services/notificationService';
+import { scheduleNotifications, get15MinBefore } from './services/notificationService';
+import { 
+  HeroProfile, 
+  getStoredHeroes, 
+  saveStoredHeroes, 
+  getActiveHeroId, 
+  setActiveHeroId 
+} from './lib/heroProfiles';
+import { calculateHeroAgeDetails } from './lib/ageCalculator';
+import { 
+  triggerImpactLight, 
+  triggerImpactMedium, 
+  triggerImpactHeavy, 
+  triggerNotificationSuccess, 
+  triggerSelectionChanged 
+} from './lib/haptics';
 import { 
   Calculator, 
   History as HistoryIcon, 
@@ -20,6 +33,13 @@ import {
   Settings, 
   Menu,
   ChevronRight,
+  ChevronDown,
+  Users,
+  Calendar,
+  Cake,
+  Gift,
+  Sparkles,
+  PartyPopper,
   RotateCcw,
   Globe, 
   Plus,
@@ -37,9 +57,9 @@ import {
   ShieldCheck,
   Lightbulb,
   Heart,
+  Wind,
   Trash2,
   Save,
-  Sparkles,
   Loader2,
   X,
   BookOpen,
@@ -67,6 +87,7 @@ import {
   Key,
   FileSpreadsheet,
   Cloud,
+  CloudOff,
   Lock,
   Unlock,
   Flame,
@@ -74,20 +95,38 @@ import {
   Cpu,
   Terminal,
   Bug,
+  Zap,
   ExternalLink,
   Link2,
   HelpCircle
 } from 'lucide-react';
+import { syncDailyReadingsWithRemote, getLastRemoteSyncTimestamp } from './services/cloudSyncService';
 import { secretLogger } from './lib/secretLogger';
-import { SecretLogConsole } from './components/SecretLogConsole';
+import { sendEncryptedApiCall } from './lib/secureApi';
 import { backupToDrive, restoreFromDrive } from './lib/driveSync';
 import { motion, AnimatePresence } from 'motion/react';
-import FlowMap from './components/FlowMap';
-import IsensDeviceConnector from './components/IsensDeviceConnector';
-import SosButton from './components/SosButton';
-import AboutDeveloperModal from './components/AboutDeveloperModal';
-import HeroVoiceAssistant from './components/HeroVoiceAssistant';
-import GoogleHealthConnectorModal from './components/GoogleHealthConnectorModal';
+
+const SecretLogConsole = lazy(() => import('./components/SecretLogConsole').then(m => ({ default: m.SecretLogConsole })));
+const GodModeTestModal = lazy(() => import('./components/GodModeTestModal').then(m => ({ default: m.GodModeTestModal })));
+const SecretLogView = lazy(() => import('./components/SecretLogView').then(m => ({ default: m.SecretLogView })));
+const GodModeView = lazy(() => import('./components/GodModeView').then(m => ({ default: m.GodModeView })));
+const ChildHealthModal = lazy(() => import('./components/ChildHealthModal').then(m => ({ default: m.ChildHealthModal })));
+const InsulinGoalModal = lazy(() => import('./components/InsulinGoalModal').then(m => ({ default: m.InsulinGoalModal })));
+const AboutDeveloperModal = lazy(() => import('./components/AboutDeveloperModal'));
+const HeroVoiceAssistant = lazy(() => import('./components/HeroVoiceAssistant'));
+const GoogleHealthConnectorModal = lazy(() => import('./components/GoogleHealthConnectorModal'));
+const UnifiedHealthConnectorModal = lazy(() => import('./components/UnifiedHealthConnectorModal').then(m => ({ default: m.UnifiedHealthConnectorModal })));
+const HeroHealthOverview = lazy(() => import('./components/HeroHealthOverview').then(m => ({ default: m.HeroHealthOverview })));
+const HeroSwitcherModal = lazy(() => import('./components/HeroSwitcherModal'));
+const BirthdayPartyModal = lazy(() => import('./components/BirthdayPartyModal'));
+const PlaywrightAuditScanner = lazy(() => import('./components/PlaywrightAuditScanner'));
+import FoodPortionModal, { FoodPortionTarget } from './components/FoodPortionModal';
+import LazyFallbackScreen from './components/LazyFallbackScreen';
+import DopamineCheckInButton from './components/DopamineCheckInButton';
+import EntrainmentPulseRing from './components/EntrainmentPulseRing';
+import BiophilicHapticCard from './components/BiophilicHapticCard';
+import { AchievementsHub } from './components/AchievementsHub';
+import { evaluateAchievements, unlockAllAchievementsInStorage } from './lib/achievements';
 import { foodDatabase, FoodItem } from './data/foods';
 import { estimateCarbs, CarbEstimation, translateFoodNames } from './services/geminiService';
 import { saveReadingsToAndroidDataFolder, loadReadingsFromAndroidDataFolder } from './lib/androidDataStorage';
@@ -108,6 +147,7 @@ import {
 } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
+import { safeJsonParse, generateId, cn } from './lib/utils';
 
 // Fix Leaflet marker icon issue
 // @ts-ignore
@@ -169,6 +209,16 @@ export interface ExtraReading {
   label: string;
   mgdl: string;
 }
+
+export type DailyMealField =
+  | 'beforeBreakfast'
+  | 'afterBreakfast2h'
+  | 'beforeLunch'
+  | 'afterLunch2h'
+  | 'beforeDinner'
+  | 'afterDinner2h'
+  | 'beforeBed'
+  | 'duringSleep';
 
 interface DailyReading {
   id: string;
@@ -277,6 +327,11 @@ export default function App() {
   const [isUnifiedLoading, setIsUnifiedLoading] = useState(false);
   const [unifiedStatusMessage, setUnifiedStatusMessage] = useState<{ system: string; source: string } | null>(null);
 
+  // Multi-Hero / Family Heroes State
+  const [heroesList, setHeroesList] = useState<HeroProfile[]>([]);
+  const [activeHeroId, setActiveHeroIdState] = useState<string | null>(null);
+  const [showHeroSwitcherModal, setShowHeroSwitcherModal] = useState(false);
+
   // User State
   const [userName, setUserName] = useState('');
   const [userAge, setUserAge] = useState<number | ''>('');
@@ -284,6 +339,17 @@ export default function App() {
   const [userWeight, setUserWeight] = useState<number | ''>('');
   const [userImage, setUserImage] = useState<string | null>(null);
   const [isOnboarded, setIsOnboarded] = useState(false);
+
+  // Birth Date & Birthday Party State
+  const [birthYear, setBirthYear] = useState<number | ''>('');
+  const [birthMonth, setBirthMonth] = useState<number | ''>('');
+  const [birthDay, setBirthDay] = useState<number | ''>('');
+  const [lastCelebratedYear, setLastCelebratedYear] = useState<number | undefined>(undefined);
+  const [showBirthdayPartyModal, setShowBirthdayPartyModal] = useState(false);
+
+  const heroAgeDetails = useMemo(() => {
+    return calculateHeroAgeDetails(birthYear, birthMonth, birthDay);
+  }, [birthYear, birthMonth, birthDay]);
 
   // Child Health & Growth Assessment State (For age < 15)
   const [showChildHealthModal, setShowChildHealthModal] = useState(false);
@@ -302,6 +368,7 @@ export default function App() {
   const [showVoiceAssistantModal, setShowVoiceAssistantModal] = useState(false);
   const [showGoogleHealthModal, setShowGoogleHealthModal] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [pendingMealTimestamp, setPendingMealTimestamp] = useState<string | null>(null);
 
   const handleGoogleHealthSync = (remoteGlucose: any[], remoteInsulin: any[]) => {
     if (remoteGlucose && remoteGlucose.length > 0) {
@@ -325,12 +392,19 @@ export default function App() {
     );
   };
 
-  const handleLogVoiceMealItems = (items: Array<{ name: string; weight: number; carbsPer100g: number }>, targetMeal: string) => {
+  const handleLogVoiceMealItems = (
+    items: Array<{ name: string; weight: number; carbsPer100g: number }>, 
+    targetMeal: string,
+    capturedTimestamp?: string
+  ) => {
     if (targetMeal && targetMeal !== meal) {
       setMeal(targetMeal as MealType);
     }
+    if (capturedTimestamp) {
+      setPendingMealTimestamp(capturedTimestamp);
+    }
     const newItems: MealItem[] = items.map(item => ({
-      id: Date.now().toString() + Math.random().toString().slice(2, 6),
+      id: generateId('item-'),
       name: item.name,
       weight: Number(item.weight) || 100,
       carbsPer100g: Number(item.carbsPer100g) || 15,
@@ -338,31 +412,42 @@ export default function App() {
     }));
 
     setCurrentMealItems(prev => [...prev, ...newItems]);
+    const timeFormatted = capturedTimestamp 
+      ? new Date(capturedTimestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) 
+      : '';
+
     showToast(
       language === 'ar' 
-        ? `🎙️ تم إضافة عناصر الوجبة بنجاح لحاسبة الأنسولين!` 
-        : `🎙️ Voice meal items added successfully to insulin calculator!`
+        ? `🎙️ تم إضافة عناصر الوجبة بنجاح لحاسبة الأنسولين! ${timeFormatted ? `(توقيت الوجبة: ${timeFormatted})` : ''}` 
+        : `🎙️ Voice meal items added successfully to insulin calculator! ${timeFormatted ? `(Meal time: ${timeFormatted})` : ''}`
     );
   };
 
   // Secret Code & Request Log History Console State
   const [isSecretConsoleOpen, setIsSecretConsoleOpen] = useState(false);
-  const isSecretConsoleUnlocked = userName.trim().toLowerCase() === 'test';
+  const [isGodModeModalOpen, setIsGodModeModalOpen] = useState(false);
+  const [godModeEnabled, setGodModeEnabled] = useState(false);
+  const [bypassRateLimits, setBypassRateLimits] = useState(false);
+  const [bypassDoseLimits, setBypassDoseLimits] = useState(false);
+
+  // Secret log and god mode are disabled by default
+  const isSecretConsoleUnlocked = false;
 
   useEffect(() => {
-    if (isSecretConsoleUnlocked) {
+    if (godModeEnabled) {
+      secretLogger.init();
       secretLogger.addLog({
         type: 'system',
         category: 'system',
-        title: `🔓 Secret Code Log History Activated by username "${userName}"`,
+        title: `🔓 Secret Code Log & God Mode Activated for Hero "${userName || 'Hero'}"`,
         details: {
-          userName,
+          userName: userName || 'Hero',
           unlockedAt: new Date().toISOString(),
-          status: 'Full network (fetch/XHR), console errors, warnings, and code execution logging enabled.'
+          status: 'Logging enabled.'
         }
       });
     }
-  }, [isSecretConsoleUnlocked, userName]);
+  }, [godModeEnabled, userName]);
   
   // Dark Mode State
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -380,7 +465,15 @@ export default function App() {
   }, [darkMode]);
   
   // Settings Tab States
-  const [settingsTab, setSettingsTab] = useState<'general' | 'hotSettings' | 'doctorSettings' | 'api' | 'flowMap'>('general');
+  const [settingsTab, setSettingsTab] = useState<'general' | 'hotSettings' | 'doctorSettings' | 'api' | 'scanner' | 'logs' | 'godMode'>('general');
+  
+  // Food Portion Selection Modal State ("كم ستأكل؟")
+  const [portionModalFood, setPortionModalFood] = useState<FoodPortionTarget | null>(null);
+  const [isPortionModalOpen, setIsPortionModalOpen] = useState(false);
+
+  // Psychological Micro-Interaction States
+  const [isDoseChecked, setIsDoseChecked] = useState(false);
+  const [showBreathingPulse, setShowBreathingPulse] = useState(false);
   
   // App State
   const isMounted = useRef(true);
@@ -457,10 +550,15 @@ export default function App() {
   useEffect(() => {
     setSearchQuery('');
     setIsAiLoading(false);
+    if (activeTab === 'sugarStory') {
+      secureStorage.setItem('hero_visited_story', 'true');
+    }
   }, [activeTab]);
   const [meal, setMeal] = useState<MealType>('breakfast');
   const [currentMealItems, setCurrentMealItems] = useState<MealItem[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [isSearchMicListening, setIsSearchMicListening] = useState(false);
+  const searchMicRef = useRef<any>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [isAiLoading, setIsAiLoading] = useState(false);
 
@@ -472,6 +570,7 @@ export default function App() {
 
   // Daily Readings State
   const [dailyReadings, setDailyReadings] = useState<DailyReading[]>([]);
+  const [highlightedReadingId, setHighlightedReadingId] = useState<string | null>(null);
   const [logDateFilter, setLogDateFilter] = useState(getLocalYMD());
   const [graphFilter, setGraphFilter] = useState<'day'|'week'|'month'|'3months'|'all'>('all');
 
@@ -501,6 +600,20 @@ export default function App() {
     const saved = secureStorage.getItem('hero_hba1c_reminder_months');
     return saved ? Number(saved) : 3; // 3 months
   });
+
+  // Grouped Readings for Date Filter
+  const logDates = useMemo(() => {
+    return Array.from(new Set(dailyReadings.map(r => r.date)))
+      .sort((a: any, b: any) => new Date(b).getTime() - new Date(a).getTime());
+  }, [dailyReadings]);
+
+  // Daily Quotes memoized to avoid Math.random in render
+  const currentQuote = useMemo(() => {
+    const list = HERO_CONTENT.encouragements[language === 'ar' ? 'ar' : 'en'];
+    // Use a stable value like date to select
+    const index = (new Date().getDate()) % list.length;
+    return list[index];
+  }, [language]);
 
   // Doctor Emergency Settings (from the provided medical instructions sheet)
   const [emergencyHighThreshold, setEmergencyHighThreshold] = useState<number>(() => {
@@ -534,16 +647,12 @@ export default function App() {
 
   const [isDoctorUnlocked, setIsDoctorUnlocked] = useState(false);
 
-  useEffect(() => {
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, []);
+  // Cloud Database Sync State
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'offline' | 'error'>(
+    navigator.onLine ? 'idle' : 'offline'
+  );
+  const [lastCloudSyncTime, setLastCloudSyncTime] = useState<number | null>(() => getLastRemoteSyncTimestamp());
+  const isCloudSyncingRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (dailyReadings.length >= 30) {
@@ -560,6 +669,53 @@ export default function App() {
   const [degludecTime, setDegludecTime] = useState(() => {
     return secureStorage.getItem('hero_degludec_time') || '22:00';
   });
+
+  // Hero Achievements calculation & evaluation hook (29 badges)
+  const [achievementRefreshNonce, setAchievementRefreshNonce] = useState(0);
+
+  const activeHero = useMemo(() => {
+    return heroesList.find(h => h.id === activeHeroId);
+  }, [heroesList, activeHeroId]);
+
+  const achievementStats = useMemo(() => {
+    return evaluateAchievements({
+      userName,
+      userAge,
+      userImage,
+      history,
+      dailyReadings,
+      emergencyPhones,
+      allergies,
+      childHeight,
+      childHeartStatus,
+      childStomachStatus,
+      userFoods,
+      createdAt: activeHero?.createdAt,
+      visitedStoryTime: activeTab === 'sugarStory' || secureStorage.getItem('hero_visited_story') === 'true',
+      usedAskHero: secureStorage.getItem('hero_used_ask_hero') === 'true',
+      hasExportedReport: secureStorage.getItem('hero_exported_report') === 'true',
+      hasDriveBackup: secureStorage.getItem('hero_has_drive_backup') === 'true',
+      birthdayPartyOpened: showBirthdayPartyModal || secureStorage.getItem('hero_birthday_celebrated') === 'true',
+      isSubscriber: secureStorage.getItem('hero_is_subscriber') === 'true',
+      godModeUnlockedAll: secureStorage.getItem('hero_god_mode_unlocked_all') === 'true'
+    });
+  }, [
+    userName,
+    userAge,
+    userImage,
+    history,
+    dailyReadings,
+    emergencyPhones,
+    allergies,
+    childHeight,
+    childHeartStatus,
+    childStomachStatus,
+    userFoods,
+    activeHero,
+    activeTab,
+    showBirthdayPartyModal,
+    achievementRefreshNonce
+  ]);
 
   // ==========================================
   // DEVELOPER HELP: SENSITIVITY STATE COORDINATOR
@@ -655,6 +811,7 @@ export default function App() {
         setExcelExport({ show: true, path: 'Downloads' });
         setExportSuccessMessage(language === 'ar' ? 'تم تصدير ملف Excel وتحميله بنجاح!' : 'Excel file exported and downloaded successfully!');
       }
+      secureStorage.setItem('hero_exported_report', 'true');
     } catch (e) {
       console.error('Error exporting to Excel manual', e);
       alert(language === 'ar' ? 'خطأ في تصدير Excel' : 'Error exporting Excel');
@@ -673,6 +830,7 @@ export default function App() {
         throw new Error('Capture element not found');
       }
 
+      const html2canvas = (await import('html2canvas')).default;
       const canvas = await html2canvas(element, {
         scale: 1.25,
         useCORS: true,
@@ -711,6 +869,7 @@ export default function App() {
         document.body.removeChild(link);
         setExportSuccessMessage(language === 'ar' ? 'تم تحميل صورة التقرير بنجاح!' : 'Report image downloaded successfully!');
       }
+      secureStorage.setItem('hero_exported_report', 'true');
     } catch (e) {
       console.error('Error exporting image', e);
       alert(language === 'ar' ? 'خطأ في تصدير الصورة' : 'Error exporting photo');
@@ -728,6 +887,9 @@ export default function App() {
       if (!element) {
         throw new Error('Capture element not found');
       }
+
+      const html2canvas = (await import('html2canvas')).default;
+      const { jsPDF } = await import('jspdf');
 
       const canvas = await html2canvas(element, {
         scale: 1.25,
@@ -774,6 +936,7 @@ export default function App() {
         doc.save(fileName);
         setExportSuccessMessage(language === 'ar' ? 'تم تحميل ملف PDF بنجاح!' : 'PDF report downloaded successfully!');
       }
+      secureStorage.setItem('hero_exported_report', 'true');
     } catch (e) {
       console.error('Error exporting PDF', e);
       alert(language === 'ar' ? 'خطأ في تصدير PDF' : 'Error exporting PDF');
@@ -939,7 +1102,11 @@ export default function App() {
     if (!confirmed) return;
     
     try {
-      const data = JSON.parse(backup.data);
+      const data = safeJsonParse(backup.data, null);
+      if (!data) {
+        showToast(language === 'ar' ? '❌ فشل في قراءة بيانات النسخة الاحتياطية' : '❌ Failed to read backup data');
+        return;
+      }
       applyImportData(data);
     } catch (err) {
       console.error('Failed to restore auto backup:', err);
@@ -951,7 +1118,7 @@ export default function App() {
     const saved = secureStorage.getItem('hero_auto_backups');
     if (!saved) return;
     try {
-      const currentBackups: AutoBackup[] = JSON.parse(saved);
+      const currentBackups: AutoBackup[] = safeJsonParse(saved, []);
       const updatedBackups = currentBackups.filter(b => b.id !== id);
       secureStorage.setItem('hero_auto_backups', JSON.stringify(updatedBackups));
       setAutoBackups(updatedBackups);
@@ -981,6 +1148,97 @@ export default function App() {
         : '✓ All backups deleted successfully!'
     );
   };
+
+  // Cloud Database Synchronization Engine
+  const performCloudSync = async (force: boolean = false, isAutoReconnect: boolean = false) => {
+    if (!navigator.onLine) {
+      setCloudSyncStatus('offline');
+      return;
+    }
+
+    if (!dailyReadings || dailyReadings.length === 0) {
+      setCloudSyncStatus('synced');
+      return;
+    }
+
+    if (isCloudSyncingRef.current) return;
+    isCloudSyncingRef.current = true;
+    setCloudSyncStatus('syncing');
+
+    try {
+      const activeHero = heroesList.find(h => h.id === activeHeroId);
+      const heroId = activeHero ? activeHero.id : (secureStorage.getItem('hero_active_id') || 'default_hero');
+      const result = await syncDailyReadingsWithRemote(dailyReadings, { heroId, force });
+
+      if (result.success) {
+        setCloudSyncStatus('synced');
+        if (result.lastSyncTime) {
+          setLastCloudSyncTime(result.lastSyncTime);
+        }
+        if (isAutoReconnect) {
+          showToast(
+            language === 'ar'
+              ? `✓ عاد الاتصال بالإنترنت: تمت مزامنة ${result.syncedCount} قراءة سكر مع قاعدة البيانات السحابية!`
+              : `✓ Internet restored: Synced ${result.syncedCount} daily glucose records with remote database!`
+          );
+        }
+      } else {
+        setCloudSyncStatus('error');
+      }
+    } catch (err) {
+      console.warn('[CloudSync] Remote sync failed:', err);
+      setCloudSyncStatus('error');
+    } finally {
+      isCloudSyncingRef.current = false;
+    }
+  };
+
+  // Reconnection and online/offline event listeners (Auto-syncs daily readings on reconnection)
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      setCloudSyncStatus('syncing');
+      // When internet connection is restored, immediately trigger synchronization of daily glucose readings
+      performCloudSync(true, true);
+    };
+
+    const handleOffline = () => {
+      setIsOnline(false);
+      setCloudSyncStatus('offline');
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [dailyReadings, language, activeHeroId, heroesList]);
+
+  // Periodic Synchronization: syncs local daily readings every 5 minutes while online
+  useEffect(() => {
+    if (!isOnline || !dailyReadings || dailyReadings.length === 0) return;
+
+    const SYNC_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes periodic sync
+    const intervalId = setInterval(() => {
+      if (navigator.onLine) {
+        performCloudSync(false, false);
+      }
+    }, SYNC_INTERVAL_MS);
+
+    return () => clearInterval(intervalId);
+  }, [isOnline, dailyReadings, activeHeroId, heroesList]);
+
+  // Initial startup sync if online
+  useEffect(() => {
+    if (navigator.onLine && dailyReadings && dailyReadings.length > 0) {
+      const timer = setTimeout(() => {
+        performCloudSync(false, false);
+      }, 3500);
+      return () => clearTimeout(timer);
+    }
+  }, [isOnboarded]);
 
   useEffect(() => {
     // Automatic emergency detection disabled as per user request to be manual on check
@@ -1012,26 +1270,37 @@ export default function App() {
   const pickContact = async () => {
     try {
       // @ts-ignore
-      const props = ['name', 'tel'];
-      // @ts-ignore
-      if (navigator.contacts && navigator.contacts.select) {
+      if (typeof navigator !== 'undefined' && navigator.contacts && navigator.contacts.select) {
         // @ts-ignore
-        const selection = await navigator.contacts.select(props, { multiple: false });
+        const selection = await navigator.contacts.select(['name', 'tel'], { multiple: false });
         if (selection && selection.length > 0) {
           const contact = selection[0];
           if (contact.tel && contact.tel.length > 0) {
             const phone = contact.tel[0];
-            setEmergencyPhones(prev => [...prev, phone]);
-            const saved = secureStorage.getItem('hero_emergency_phone');
-            const phones = saved ? JSON.parse(saved) : [];
-            secureStorage.setItem('hero_emergency_phone', JSON.stringify([...phones, phone]));
+            const updated = [...emergencyPhones.filter(p => p && p.trim() !== ''), phone];
+            setEmergencyPhones(updated);
+            secureStorage.setItem('hero_emergency_phone', JSON.stringify(updated));
+            updateActiveHeroInList({ emergencyPhones: updated });
+            return;
           }
         }
-      } else {
-        alert(language === 'ar' ? 'متصفحك لا يدعم اختيار جهات الاتصال مباشرة. يرجى إدخال الرقم يدوياً.' : 'Your browser does not support picking contacts directly. Please enter the number manually.');
       }
     } catch (err) {
-      console.error("Error picking contact:", err);
+      console.warn("Contact picker not available or cancelled:", err);
+    }
+
+    const entered = window.prompt(
+      language === 'ar' ? 'أدخل رقم هاتف جهة اتصال الطوارئ:' : 'Enter emergency contact phone number:',
+      ''
+    );
+    if (entered && entered.trim() !== '') {
+      const cleanPhone = entered.trim();
+      const updated = [...emergencyPhones.filter(p => p && p.trim() !== ''), cleanPhone];
+      setEmergencyPhones(updated);
+      secureStorage.setItem('hero_emergency_phone', JSON.stringify(updated));
+      updateActiveHeroInList({ emergencyPhones: updated });
+    } else if (emergencyPhones.length === 0) {
+      setEmergencyPhones(['']);
     }
   };
 
@@ -1146,20 +1415,25 @@ export default function App() {
       if (perm.display === 'granted') {
         await LocalNotifications.createChannel({
           id: 'hero-alerts',
-          name: 'Hero Alerts',
+          name: 'Hero Alerts & Insulin Alarms',
+          description: 'High-priority insulin dose alarms and critical glucose check reminders',
           importance: 5,
           visibility: 1,
           sound: 'loud.wav',
+          vibration: true,
+          lights: true,
+          lightColor: '#FF0000',
         });
 
         await LocalNotifications.schedule({
           notifications: [
             {
-              title: language === 'ar' ? 'اختبار الإشعار' : 'Test Notification',
-              body: language === 'ar' ? 'هذا إشعار تجريبي من بطل السكر!' : 'This is a test notification from Hero Sugar!',
-              id: Date.now(),
-              schedule: { at: new Date(Date.now() + 1000) },
+              title: language === 'ar' ? 'اختبار الإشعار 💉' : 'Test Notification 💉',
+              body: language === 'ar' ? 'هذا إشعار تجريبي عالي الأولوية لجرعات الأنسولين من بطل السكر!' : 'This is a high-priority test insulin alarm notification from Hero Sugar!',
+              id: Math.floor(Date.now() % 100000),
+              schedule: { at: new Date(Date.now() + 1000), allowWhileIdle: true },
               channelId: 'hero-alerts',
+              extra: { fullScreen: true, urgent: true }
             }
           ]
         });
@@ -1324,6 +1598,7 @@ export default function App() {
     try {
       setIsDriveSyncing(true);
       await backupToDrive(getExportData());
+      secureStorage.setItem('hero_has_drive_backup', 'true');
       showToast(language === 'ar' ? 'تم حفظ النسخة الاحتياطية على جوجل درايف بنجاح! ☁️' : 'Backup saved to Google Drive successfully! ☁️');
     } catch (e: any) {
       console.error(e);
@@ -1419,7 +1694,11 @@ export default function App() {
     const reader = new FileReader();
     reader.onload = (event) => {
       try {
-        const data = JSON.parse(event.target?.result as string);
+        const data = safeJsonParse(event.target?.result as string, null);
+        if (!data) {
+          showToast(language === 'ar' ? '❌ ملف غير صالح' : '❌ Invalid file format');
+          return;
+        }
         applyImportData(data);
       } catch (e) {
         console.error('Import error:', e);
@@ -1467,7 +1746,7 @@ export default function App() {
     setShowMealSelection(true);
   };
 
-  const addReadingToLog = (mealKey: keyof DailyReading) => {
+  const addReadingToLog = (mealKey: DailyMealField) => {
     if (typeof mgDl !== 'number') return;
     
     const today = getLocalYMD();
@@ -1475,7 +1754,9 @@ export default function App() {
     
     let updatedReadings = [...dailyReadings];
     
+    let targetId = '';
     if (existingIndex >= 0) {
+      targetId = updatedReadings[existingIndex].id;
       updatedReadings[existingIndex] = {
         ...updatedReadings[existingIndex],
         [mealKey]: mgDl.toString()
@@ -1495,12 +1776,15 @@ export default function App() {
         notes: '',
         [mealKey]: mgDl.toString()
       };
+      targetId = newReading.id;
       updatedReadings = [newReading, ...updatedReadings];
     }
     
     setDailyReadings(updatedReadings);
     setLogDateFilter(today);
     setShowMealSelection(false);
+    setHighlightedReadingId(targetId);
+    setTimeout(() => setHighlightedReadingId(null), 3000);
   };
 
   const addCustomReadingToLog = () => {
@@ -1518,7 +1802,9 @@ export default function App() {
       mgdl: mgDl.toString()
     };
 
+    let targetId = '';
     if (existingIndex >= 0) {
+      targetId = updatedReadings[existingIndex].id;
       updatedReadings[existingIndex] = {
         ...updatedReadings[existingIndex],
         extraReadings: [...(updatedReadings[existingIndex].extraReadings || []), newExtra]
@@ -1538,6 +1824,7 @@ export default function App() {
         notes: '',
         extraReadings: [newExtra]
       };
+      targetId = newReading.id;
       updatedReadings = [newReading, ...updatedReadings];
     }
     
@@ -1547,6 +1834,8 @@ export default function App() {
     setShowMealSelection(false);
     setCustomTimeVal('');
     setCustomLabelVal('');
+    setHighlightedReadingId(targetId);
+    setTimeout(() => setHighlightedReadingId(null), 3000);
   };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1573,27 +1862,148 @@ export default function App() {
     };
     loadAndroidLogFiles();
 
-    const savedName = secureStorage.getItem('hero_name');
-    const savedImage = secureStorage.getItem('hero_image');
-    const savedHistory = secureStorage.getJson('hero_history', null);
-    const savedIc = secureStorage.getItem('hero_ic');
     const savedLang = secureStorage.getItem('hero_lang') as LanguageCode;
-    const savedUserFoods = secureStorage.getJson('hero_user_foods', null);
     const savedAutoBackups = secureStorage.getJson('hero_auto_backups', null);
-
-    if (savedName) {
-      setUserName(savedName);
-      setIsOnboarded(true);
-    }
-    if (savedImage) setUserImage(savedImage);
-    if (savedHistory && Array.isArray(savedHistory)) setHistory(savedHistory);
-    if (savedIc) setIcRatio(Number(savedIc));
     if (savedLang) setLanguage(savedLang);
-    if (savedUserFoods && Array.isArray(savedUserFoods)) {
-      setUserFoods(savedUserFoods.filter(f => f && f.name && f.name.trim() !== ''));
-    }
     if (savedAutoBackups && Array.isArray(savedAutoBackups)) setAutoBackups(savedAutoBackups);
+
+    // Multi-Hero Profiles Hydration & Migration
+    const storedHeroes = getStoredHeroes();
+    const savedActiveId = getActiveHeroId();
+
+    if (storedHeroes && storedHeroes.length > 0) {
+      setHeroesList(storedHeroes);
+      const targetId = savedActiveId && storedHeroes.some(h => h.id === savedActiveId)
+        ? savedActiveId
+        : storedHeroes[0].id;
+
+      setActiveHeroIdState(targetId);
+      setActiveHeroId(targetId);
+
+      const activeHero = storedHeroes.find(h => h.id === targetId) || storedHeroes[0];
+      if (activeHero.name) setUserName(activeHero.name);
+      if (activeHero.age !== undefined && activeHero.age !== '') setUserAge(activeHero.age);
+      if (activeHero.gender) setUserGender(activeHero.gender);
+      if (activeHero.weight !== undefined && activeHero.weight !== '') setUserWeight(activeHero.weight);
+      if (activeHero.image) setUserImage(activeHero.image);
+      if (activeHero.birthYear !== undefined && activeHero.birthYear !== '') setBirthYear(activeHero.birthYear);
+      if (activeHero.birthMonth !== undefined && activeHero.birthMonth !== '') setBirthMonth(activeHero.birthMonth);
+      if (activeHero.birthDay !== undefined && activeHero.birthDay !== '') setBirthDay(activeHero.birthDay);
+      if (activeHero.lastCelebratedYear) setLastCelebratedYear(activeHero.lastCelebratedYear);
+
+      if (activeHero.breakfastIc) setBreakfastIc(activeHero.breakfastIc);
+      if (activeHero.lunchIc) setLunchIc(activeHero.lunchIc);
+      if (activeHero.dinnerIc) setDinnerIc(activeHero.dinnerIc);
+      if (activeHero.snackIc) setSnackIc(activeHero.snackIc);
+      if (activeHero.icRatio) setIcRatio(activeHero.icRatio);
+      if (activeHero.isfFactor) setIsfFactor(activeHero.isfFactor);
+      if (activeHero.maxDailyDose !== undefined && activeHero.maxDailyDose !== '') setMaxDailyDose(activeHero.maxDailyDose);
+      if (activeHero.emergencyPhones && Array.isArray(activeHero.emergencyPhones) && activeHero.emergencyPhones.length > 0) {
+        setEmergencyPhones(activeHero.emergencyPhones);
+      } else {
+        const savedPhone = secureStorage.getItem('hero_emergency_phone');
+        if (savedPhone) {
+          try {
+            const parsed = JSON.parse(savedPhone);
+            if (Array.isArray(parsed)) setEmergencyPhones(parsed);
+            else if (typeof parsed === 'string' && parsed) setEmergencyPhones([parsed]);
+          } catch(e) {
+            setEmergencyPhones([savedPhone]);
+          }
+        }
+      }
+      if (activeHero.allergies) setAllergies(activeHero.allergies);
+      if (activeHero.childHeight !== undefined && activeHero.childHeight !== '') setChildHeight(activeHero.childHeight);
+      if (activeHero.childHeartStatus) setChildHeartStatus(activeHero.childHeartStatus);
+      if (activeHero.childStomachStatus) setChildStomachStatus(activeHero.childStomachStatus);
+      if (activeHero.childPhysicalNotes) setChildPhysicalNotes(activeHero.childPhysicalNotes);
+      if (activeHero.history && Array.isArray(activeHero.history)) setHistory(activeHero.history);
+      if (activeHero.dailyReadings && Array.isArray(activeHero.dailyReadings)) setDailyReadings(activeHero.dailyReadings);
+      if (activeHero.userFoods && Array.isArray(activeHero.userFoods)) {
+        setUserFoods(activeHero.userFoods.filter((f: any) => f && f.name && f.name.trim() !== ''));
+      }
+      if (activeHero.name) setIsOnboarded(true);
+    } else {
+      // Migrate legacy single-hero data if exists
+      const savedName = secureStorage.getItem('hero_name');
+      if (savedName) {
+        const savedAge = secureStorage.getItem('hero_age');
+        const savedGender = secureStorage.getItem('hero_gender') as any;
+        const savedWeight = secureStorage.getItem('hero_weight');
+        const savedImage = secureStorage.getItem('hero_image');
+        const savedMaxDose = secureStorage.getItem('hero_max_dose');
+        const savedPhone = secureStorage.getItem('hero_emergency_phone');
+        const savedAllergies = secureStorage.getItem('hero_allergies');
+        const savedIc = secureStorage.getItem('hero_ic_ratio') || secureStorage.getItem('hero_ic');
+        const savedHistory = secureStorage.getJson('hero_history', []);
+        const savedReadings = secureStorage.getJson('hero_readings', []);
+        const savedUserFoods = secureStorage.getJson('hero_user_foods', []);
+
+        let parsedPhones: string[] = [];
+        if (savedPhone) {
+          try { parsedPhones = JSON.parse(savedPhone); } catch(e) { parsedPhones = [savedPhone]; }
+        }
+
+        const legacyHero: HeroProfile = {
+          id: 'hero_' + Date.now(),
+          name: savedName,
+          age: savedAge ? Number(savedAge) : '',
+          gender: savedGender === 'female' ? 'female' : 'male',
+          weight: savedWeight ? Number(savedWeight) : '',
+          image: savedImage || null,
+          birthYear: '',
+          birthMonth: '',
+          birthDay: '',
+          breakfastIc: 15,
+          lunchIc: 18,
+          dinnerIc: 12,
+          snackIc: 20,
+          icRatio: savedIc ? Number(savedIc) : 10,
+          isfFactor: savedIc ? Number(savedIc) : 10,
+          maxDailyDose: savedMaxDose ? Number(savedMaxDose) : '',
+          emergencyPhones: parsedPhones,
+          allergies: savedAllergies || '',
+          childHeight: '',
+          childHeartStatus: 'pending',
+          childStomachStatus: 'pending',
+          childPhysicalNotes: '',
+          history: savedHistory || [],
+          dailyReadings: savedReadings || [],
+          userFoods: savedUserFoods || [],
+          createdAt: Date.now()
+        };
+
+        setHeroesList([legacyHero]);
+        saveStoredHeroes([legacyHero]);
+        setActiveHeroIdState(legacyHero.id);
+        setActiveHeroId(legacyHero.id);
+
+        setUserName(legacyHero.name);
+        if (legacyHero.age !== '') setUserAge(legacyHero.age);
+        setUserGender(legacyHero.gender);
+        if (legacyHero.weight !== '') setUserWeight(legacyHero.weight);
+        if (legacyHero.image) setUserImage(legacyHero.image);
+        if (savedHistory && Array.isArray(savedHistory)) setHistory(savedHistory);
+        if (savedReadings && Array.isArray(savedReadings)) setDailyReadings(savedReadings);
+        if (savedUserFoods && Array.isArray(savedUserFoods)) setUserFoods(savedUserFoods);
+        setIsOnboarded(true);
+      }
+    }
   }, []);
+
+  // Birth Date calculation & Auto Birthday Party Trigger
+  useEffect(() => {
+    if (heroAgeDetails) {
+      setUserAge(heroAgeDetails.years);
+
+      const currentYear = new Date().getFullYear();
+      if (heroAgeDetails.isBirthdayToday && lastCelebratedYear !== currentYear && isOnboarded) {
+        setShowBirthdayPartyModal(true);
+        setLastCelebratedYear(currentYear);
+        updateActiveHeroInList({ lastCelebratedYear: currentYear, age: heroAgeDetails.years });
+      }
+    }
+  }, [heroAgeDetails, lastCelebratedYear, isOnboarded]);
 
   // Save State
   useEffect(() => {
@@ -1769,8 +2179,271 @@ export default function App() {
     setShowChildHealthModal(false);
   };
 
+  const updateActiveHeroInList = (overrides: Partial<HeroProfile> = {}) => {
+    if (!activeHeroId) return;
+
+    setHeroesList(prevList => {
+      const updated = prevList.map(h => {
+        if (h.id === activeHeroId) {
+          return {
+            ...h,
+            name: userName,
+            age: userAge,
+            gender: userGender,
+            weight: userWeight,
+            image: userImage,
+            birthYear,
+            birthMonth,
+            birthDay,
+            lastCelebratedYear,
+            breakfastIc,
+            lunchIc,
+            dinnerIc,
+            snackIc,
+            icRatio,
+            isfFactor,
+            maxDailyDose,
+            emergencyPhones,
+            allergies,
+            childHeight,
+            childHeartStatus,
+            childStomachStatus,
+            childPhysicalNotes,
+            history,
+            dailyReadings,
+            userFoods,
+            ...overrides
+          };
+        }
+        return h;
+      });
+      saveStoredHeroes(updated);
+      return updated;
+    });
+  };
+
+  // Real-time auto-sync active profile state to storage & heroesList
+  useEffect(() => {
+    if (!activeHeroId || !isOnboarded) return;
+    updateActiveHeroInList();
+  }, [
+    activeHeroId,
+    isOnboarded,
+    userName,
+    userAge,
+    userGender,
+    userWeight,
+    userImage,
+    birthYear,
+    birthMonth,
+    birthDay,
+    lastCelebratedYear,
+    breakfastIc,
+    lunchIc,
+    dinnerIc,
+    snackIc,
+    icRatio,
+    isfFactor,
+    maxDailyDose,
+    emergencyPhones,
+    allergies,
+    childHeight,
+    childHeartStatus,
+    childStomachStatus,
+    childPhysicalNotes,
+    history,
+    dailyReadings,
+    userFoods
+  ]);
+
+  const handleAddNewHero = () => {
+    if (activeHeroId) {
+      updateActiveHeroInList();
+    }
+    setUserName('');
+    setUserAge('');
+    setUserGender('male');
+    setUserWeight('');
+    setUserImage(null);
+    setBirthYear('');
+    setBirthMonth('');
+    setBirthDay('');
+    setLastCelebratedYear(undefined);
+    setMaxDailyDose('');
+    setEmergencyPhones([]);
+    setAllergies('');
+    setBreakfastIc(15);
+    setLunchIc(18);
+    setDinnerIc(12);
+    setSnackIc(20);
+    setIcRatio(10);
+    setIsfFactor(10);
+    setChildHeight('');
+    setChildHeartStatus('pending');
+    setChildStomachStatus('pending');
+    setChildPhysicalNotes('');
+    setHistory([]);
+    setDailyReadings([]);
+    setUserFoods([]);
+    setCurrentMealItems([]);
+
+    setGodModeEnabled(false);
+    setIsGodModeModalOpen(false);
+    setIsSecretConsoleOpen(false);
+    setSettingsTab('general');
+    setActiveTab('calculator');
+
+    setActiveHeroIdState(null);
+    setIsOnboarded(false);
+    setShowHeroSwitcherModal(false);
+
+    setToastMessage(
+      language === 'ar'
+        ? '🌟 مرحباً بك في إضافة بطل جديد للعائلة! أدخل بيانات البطل الجديد الآن.'
+        : '🌟 Welcome to adding a new hero! Enter details for the new hero profile.'
+    );
+  };
+
+  const handleSelectHeroProfile = (targetHeroId: string) => {
+    if (targetHeroId === activeHeroId) {
+      setShowHeroSwitcherModal(false);
+      return;
+    }
+
+    if (activeHeroId) {
+      updateActiveHeroInList();
+    }
+
+    const latestHeroes = getStoredHeroes();
+    const targetHero = latestHeroes.find(h => h.id === targetHeroId) || heroesList.find(h => h.id === targetHeroId);
+    if (!targetHero) return;
+
+    setActiveHeroIdState(targetHeroId);
+    setActiveHeroId(targetHeroId);
+
+    setUserName(targetHero.name || '');
+    setUserAge(targetHero.age !== undefined ? targetHero.age : '');
+    setUserGender(targetHero.gender || 'male');
+    setUserWeight(targetHero.weight !== undefined ? targetHero.weight : '');
+    setUserImage(targetHero.image || null);
+    setBirthYear(targetHero.birthYear !== undefined ? targetHero.birthYear : '');
+    setBirthMonth(targetHero.birthMonth !== undefined ? targetHero.birthMonth : '');
+    setBirthDay(targetHero.birthDay !== undefined ? targetHero.birthDay : '');
+    setLastCelebratedYear(targetHero.lastCelebratedYear);
+    setBreakfastIc(targetHero.breakfastIc || 15);
+    setLunchIc(targetHero.lunchIc || 18);
+    setDinnerIc(targetHero.dinnerIc || 12);
+    setSnackIc(targetHero.snackIc || 20);
+    setIcRatio(targetHero.icRatio || 10);
+    setIsfFactor(targetHero.isfFactor || 10);
+    setMaxDailyDose(targetHero.maxDailyDose !== undefined ? targetHero.maxDailyDose : '');
+    setEmergencyPhones(targetHero.emergencyPhones || []);
+    setAllergies(targetHero.allergies || '');
+    setChildHeight(targetHero.childHeight !== undefined ? targetHero.childHeight : '');
+    setChildHeartStatus(targetHero.childHeartStatus || 'pending');
+    setChildStomachStatus(targetHero.childStomachStatus || 'pending');
+    setChildPhysicalNotes(targetHero.childPhysicalNotes || '');
+    setHistory(targetHero.history || []);
+    setDailyReadings(targetHero.dailyReadings || []);
+    setUserFoods(targetHero.userFoods || []);
+    setCurrentMealItems([]);
+
+    setGodModeEnabled(false);
+    setIsGodModeModalOpen(false);
+    setIsSecretConsoleOpen(false);
+    setSettingsTab('general');
+    if (activeTab === 'godMode' || activeTab === 'secretConsole') {
+      setActiveTab('calculator');
+    }
+
+    setIsOnboarded(true);
+    setShowHeroSwitcherModal(false);
+
+    setToastMessage(
+      language === 'ar'
+        ? `✨ تم التبديل بنجاح إلى ملف البطل: ${targetHero.name}!`
+        : `✨ Switched successfully to Hero profile: ${targetHero.name}!`
+    );
+  };
+
+  const handleDeleteHeroProfile = (targetHeroId: string) => {
+    if (heroesList.length <= 1) {
+      alert(
+        language === 'ar'
+          ? 'لا يمكن حذف البطل الوحيد في العائلة. يجب إبقاء بطل واحد على الأقل.'
+          : 'Cannot delete the only hero profile in the family. At least one hero must remain.'
+      );
+      return;
+    }
+
+    const confirmed = window.confirm(
+      language === 'ar'
+        ? 'هل أنت متأكد من حذف ملف هذا البطل وكافة سجلاته المعملية والوجبات الخاصة به؟'
+        : 'Are you sure you want to delete this hero profile and all their records & meals?'
+    );
+
+    if (!confirmed) return;
+
+    const updatedList = heroesList.filter(h => h.id !== targetHeroId);
+    setHeroesList(updatedList);
+    saveStoredHeroes(updatedList);
+
+    if (activeHeroId === targetHeroId) {
+      const remaining = updatedList[0];
+      handleSelectHeroProfile(remaining.id);
+    } else {
+      setToastMessage(
+        language === 'ar' ? 'تم حذف ملف البطل بنجاح.' : 'Hero profile deleted successfully.'
+      );
+    }
+  };
+
   const handleOnboarding = () => {
     if (userName.trim() && userAge !== '') {
+      const heroIdToUse = activeHeroId || ('hero_' + Date.now());
+
+      const newProfile: HeroProfile = {
+        id: heroIdToUse,
+        name: userName.trim(),
+        age: userAge,
+        gender: userGender,
+        weight: userWeight,
+        image: userImage,
+        birthYear,
+        birthMonth,
+        birthDay,
+        lastCelebratedYear,
+        breakfastIc,
+        lunchIc,
+        dinnerIc,
+        snackIc,
+        icRatio,
+        isfFactor,
+        maxDailyDose,
+        emergencyPhones,
+        allergies,
+        childHeight,
+        childHeartStatus,
+        childStomachStatus,
+        childPhysicalNotes,
+        history,
+        dailyReadings,
+        userFoods,
+        createdAt: Date.now()
+      };
+
+      let updatedHeroes: HeroProfile[];
+      if (heroesList.some(h => h.id === heroIdToUse)) {
+        updatedHeroes = heroesList.map(h => h.id === heroIdToUse ? newProfile : h);
+      } else {
+        updatedHeroes = [...heroesList, newProfile];
+      }
+
+      setHeroesList(updatedHeroes);
+      saveStoredHeroes(updatedHeroes);
+      setActiveHeroIdState(heroIdToUse);
+      setActiveHeroId(heroIdToUse);
+
       secureStorage.setItem('hero_name', userName);
       secureStorage.setItem('hero_age', userAge.toString());
       secureStorage.setItem('hero_gender', userGender);
@@ -1783,12 +2456,13 @@ export default function App() {
       setIsOnboarded(true);
       secureStorage.setItem('hero_onboarded', 'true');
 
+      setToastMessage(
+        language === 'ar'
+          ? `🎉 تم حفظ وتفعيل ملف البطل ${userName} بنجاح!`
+          : `🎉 Hero profile ${userName} saved and activated successfully!`
+      );
+
       if (Number(userAge) < 15) {
-        setToastMessage(
-          language === 'ar'
-            ? 'تنبيه: تم تفعيل سجل الفحوصات الدورية الموصى بها للأطفال (تحت 15 سنة) لمتابعة القامة والوزن والقلب والمعدة.'
-            : 'Notice: Enabled recommended pediatric health log (under 15) to track height, weight, heart, and stomach.'
-        );
         setShowChildHealthModal(true);
       }
     }
@@ -1834,7 +2508,12 @@ export default function App() {
   };
 
   const addFoodToMeal = (name: string, carbsPer100g: number, unit: string = "100g", weight: number = 100) => {
-    if (!name || !name.trim()) return;
+    if (!name || !name.trim() || typeof carbsPer100g !== 'number' || isNaN(carbsPer100g) || carbsPer100g <= 0) {
+      const notFoundMsg = language === 'ar' ? "عذراً، لم نتمكن من العثور على طعامك." : "Sorry, we can't find your food.";
+      alert(notFoundMsg);
+      showToast(notFoundMsg);
+      return;
+    }
     const newItem: MealItem = {
       id: Date.now().toString(),
       name,
@@ -1847,18 +2526,46 @@ export default function App() {
     setShowCustomForm(false);
     setCustomName('');
     setCustomCarbs(0);
+    triggerImpactMedium();
+    triggerNotificationSuccess();
+  };
+
+  /**
+   * Prompts the user with a popup asking "كم ستأكل؟ / How much will you eat?"
+   * before adding the item to the meal calculator.
+   */
+  const handlePromptFoodPortion = (name: string, carbsPer100g: number, unit: string = "100g", defaultWeight: number = 100) => {
+    if (!name || !name.trim() || typeof carbsPer100g !== 'number' || isNaN(carbsPer100g) || carbsPer100g <= 0) {
+      const notFoundMsg = language === 'ar' ? "عذراً، لم نتمكن من العثور على طعامك." : "Sorry, we can't find your food.";
+      alert(notFoundMsg);
+      showToast(notFoundMsg);
+      return;
+    }
+    setPortionModalFood({ name, carbsPer100g, unit, defaultWeight });
+    setIsPortionModalOpen(true);
+    triggerImpactLight();
+  };
+
+  const handleConfirmPortion = (weight: number) => {
+    if (!portionModalFood) return;
+    addFoodToMeal(portionModalFood.name, portionModalFood.carbsPer100g, portionModalFood.unit, weight);
+    setIsPortionModalOpen(false);
+    setPortionModalFood(null);
   };
 
   const updateItemWeight = (id: string, weight: number) => {
     setCurrentMealItems(currentMealItems.map(item => item.id === id ? { ...item, weight } : item));
+    triggerImpactLight();
   };
 
   const updateItemCarbs = (id: string, carbsPer100g: number) => {
     setCurrentMealItems(currentMealItems.map(item => item.id === id ? { ...item, carbsPer100g } : item));
+    triggerImpactLight();
   };
 
   const removeFoodFromMeal = (id: string) => {
     setCurrentMealItems(currentMealItems.filter(item => item.id !== id));
+    triggerImpactLight();
   };
 
   const addFoodToUserDb = (name: string, carbs: number, unit: string = "100g") => {
@@ -1906,40 +2613,9 @@ export default function App() {
         serving_description: unit
       };
 
-      fetch(`/api/py/foods`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(payload)
-      })
-      .then(r => {
-        if (!r.ok) throw new Error("Proxy error");
-        return r.json();
-      })
-      .then(data => console.log("Synced to Python API:", data))
-      .catch(async () => {
-        const defaultPyUrl = "https://elixir-kite-unrest.ngrok-free.dev";
-        const defaultPyKey = "food_ai_3a5b84fc79b54ae4946f227ccc506d72";
-        const rawPyUrl = (typeof process !== "undefined" && process.env && process.env.PY_API_URL)
-          || (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.VITE_PY_API_URL)
-          || defaultPyUrl;
-        const pyUrl = rawPyUrl.startsWith("http") ? rawPyUrl : `https://${rawPyUrl}`;
-        const apiKey = (typeof process !== "undefined" && process.env && process.env.PY_API_KEY)
-          || (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.VITE_PY_API_KEY)
-          || defaultPyKey;
-        const directUrl = `${pyUrl}/api/foods`;
-
-        fetch(directUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-API-KEY': apiKey,
-            'ngrok-skip-browser-warning': 'true'
-          },
-          body: JSON.stringify(payload)
-        }).then(r => r.json()).then(data => console.log("Directly synced to Python API:", data)).catch(() => {});
-      });
+      sendEncryptedApiCall('PY_FOODS_LIST', payload)
+        .then(data => console.log("Synced to Python API via Encrypted Tunnel:", data))
+        .catch(e => console.warn("Encrypted Python API sync notice:", e));
     } catch(e) {
       console.warn("Error setting up python api sync", e);
     }
@@ -1964,6 +2640,9 @@ export default function App() {
   }, [aiCooldown]);
 
   const checkAiRateLimit = (): boolean => {
+    if (bypassRateLimits || isSecretConsoleUnlocked) {
+      return true; // God Mode rate limit bypass
+    }
     const now = Date.now();
     const timeSinceLast = now - lastAiSearchTimeRef.current;
     const RATE_LIMIT_MS = 20000; // 20 seconds
@@ -2011,41 +2690,46 @@ export default function App() {
     if (!isMounted.current) return;
     setIsAiLoading(false);
 
-    if (result && result.foodName && result.foodName.trim() && typeof result.carbs === 'number' && !isNaN(result.carbs)) {
+    if (result && result.foodName && result.foodName.trim() && typeof result.carbs === 'number' && !isNaN(result.carbs) && result.carbs > 0) {
       // Success path - AI calculated carbs correctly. Populate inputs or add directly.
       if (showCustomForm) {
         setCustomName(result.foodName);
         setCustomCarbs(result.carbs);
       } else {
         addFoodToUserDb(result.foodName, result.carbs, result.unit);
-        addFoodToMeal(result.foodName, result.carbs, result.unit);
+        handlePromptFoodPortion(result.foodName, result.carbs, result.unit);
       }
     } else {
       // FALLBACK PATH: Retrieve the local offline database matching result(s).
       const bestMatch = await fallbackLocalSearch(searchStr);
-      if (bestMatch && bestMatch.name && bestMatch.name.trim()) {
+      if (bestMatch && bestMatch.name && bestMatch.name.trim() && typeof bestMatch.carbs === 'number' && !isNaN(bestMatch.carbs) && bestMatch.carbs > 0) {
         addFoodToUserDb(bestMatch.name, bestMatch.carbs, bestMatch.unit);
         if (showCustomForm) {
           setCustomName(bestMatch.name);
           setCustomCarbs(bestMatch.carbs);
         } else {
-          addFoodToMeal(bestMatch.name, bestMatch.carbs, bestMatch.unit);
+          handlePromptFoodPortion(bestMatch.name, bestMatch.carbs, bestMatch.unit);
         }
         alert(
           language === 'ar'
-            ? `فشل الاتصال بالإنترنت/الذكاء الاصطناعي.\nتم العثور على طعام مطابق في قاعدة البيانات الملحقة: "${bestMatch.name}" (${bestMatch.carbs} جم كارب) وتمت إضافته!`
-            : `AI/Network search is unavailable.\nFound offline match in backup database: "${bestMatch.name}" (${bestMatch.carbs}g carbs) and added it!`
+            ? `تم العثور على طعام مطابق في قاعدة البيانات الملحقة: "${bestMatch.name}" (${bestMatch.carbs} جم كارب) وتمت إضافته!`
+            : `Found offline match in backup database: "${bestMatch.name}" (${bestMatch.carbs}g carbs) and added it!`
         );
       } else {
-        alert(language === 'ar' ? "عذراً، لم أستطع تقدير الكربوهيدرات لهذا الصنف. حاول مرة أخرى." : "Sorry, couldn't estimate carbs. Please try again.");
+        const notFoundMsg = language === 'ar' ? "عذراً، لم نتمكن من العثور على طعامك." : "Sorry, we can't find your food.";
+        alert(notFoundMsg);
+        showToast(notFoundMsg);
       }
     }
   };
 
   const fallbackLocalSearch = async (query: string) => {
     const q = query.toLowerCase().trim();
+    if (!q) return null;
     // 1. Search local memory databases (foodDatabase + userFoods)
-    const localMatch = [...foodDatabase, ...userFoods].find(f => f.name.toLowerCase().includes(q));
+    const localMatch = [...foodDatabase, ...userFoods].find(
+      f => f.name.toLowerCase().includes(q) && typeof f.carbs === 'number' && f.carbs > 0
+    );
     if (localMatch) {
       return {
         name: localMatch.name,
@@ -2054,17 +2738,71 @@ export default function App() {
       };
     }
     // 2. Search offline db file
-    const { searchOfflineDb } = await import('./offline-db-food');
     const offlineMatches = searchOfflineDb(query);
-    if (offlineMatches.length > 0) {
-      const best = offlineMatches[0];
+    const validOffline = offlineMatches.find(m => typeof m.carbs === 'number' && m.carbs > 0);
+    if (validOffline) {
       return {
-        name: language === 'ar' ? best.nameAr : best.nameEn,
-        carbs: best.carbs,
-        unit: language === 'ar' ? best.unit : '100g'
+        name: language === 'ar' ? validOffline.nameAr : validOffline.nameEn,
+        carbs: validOffline.carbs,
+        unit: language === 'ar' ? validOffline.unit : '100g'
       };
     }
     return null;
+  };
+
+  /**
+   * Continuous speech recognition handler for search bar input
+   */
+  const handleSpeechToSearchQuery = () => {
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      alert(language === 'ar' ? 'خاصية التعرف على الصوت غير مدعومة في متصفحك' : 'Speech recognition is not supported in your browser');
+      return;
+    }
+
+    if (isSearchMicListening && searchMicRef.current) {
+      try { searchMicRef.current.stop(); } catch (e) {}
+      setIsSearchMicListening(false);
+      return;
+    }
+
+    try {
+      const rec = new SpeechRecognition();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = language === 'ar' ? 'ar-SA' : 'en-US';
+
+      rec.onstart = () => {
+        setIsSearchMicListening(true);
+        secureStorage.setItem('hero_used_ask_hero', 'true');
+      };
+
+      rec.onresult = (event: any) => {
+        let text = '';
+        for (let i = 0; i < event.results.length; ++i) {
+          text += event.results[i][0].transcript;
+        }
+        setSearchQuery(text);
+      };
+
+      rec.onerror = (err: any) => {
+        const errType = err?.error;
+        if (errType !== 'no-speech' && errType !== 'aborted') {
+          console.log('Speech search status:', errType || 'ended');
+        }
+        setIsSearchMicListening(false);
+      };
+
+      rec.onend = () => {
+        setIsSearchMicListening(false);
+      };
+
+      rec.start();
+      searchMicRef.current = rec;
+    } catch (e) {
+      console.warn('Could not start mic:', e);
+      setIsSearchMicListening(false);
+    }
   };
 
   /**
@@ -2080,19 +2818,29 @@ export default function App() {
 
     setIsUnifiedLoading(true);
     setUnifiedStatusMessage(null);
+    secureStorage.setItem('hero_used_ask_hero', 'true');
 
     try {
-      const { unifiedAiSearch } = await import('./services/unifiedAiService');
       const response = await unifiedAiSearch(searchStr, language);
 
-      if (!response.result || !response.result.foodName || !response.result.foodName.trim() || typeof response.result.carbs !== 'number' || isNaN(response.result.carbs)) {
-        throw new Error("Invalid AI response data");
+      if (
+        !response || 
+        !response.result || 
+        !response.result.foodName || 
+        !response.result.foodName.trim() || 
+        typeof response.result.carbs !== 'number' || 
+        isNaN(response.result.carbs) || 
+        response.result.carbs <= 0
+      ) {
+        throw new Error("NOT_FOUND");
       }
 
       if (response.bulkMatches && response.bulkMatches.length > 0) {
         response.bulkMatches.forEach((m: any) => {
           const mappedName = language === 'ar' ? m.nameAr : m.nameEn;
-          addFoodToUserDb(mappedName, m.carbs, language === 'ar' ? m.unit : '100g');
+          if (typeof m.carbs === 'number' && m.carbs > 0) {
+            addFoodToUserDb(mappedName, m.carbs, language === 'ar' ? m.unit : '100g');
+          }
         });
       }
 
@@ -2104,7 +2852,7 @@ export default function App() {
         setCustomName(response.result.foodName);
         setCustomCarbs(response.result.carbs);
       } else {
-        addFoodToMeal(response.result.foodName, response.result.carbs, response.result.unit);
+        handlePromptFoodPortion(response.result.foodName, response.result.carbs, response.result.unit);
       }
 
       setUnifiedStatusMessage({
@@ -2128,29 +2876,33 @@ export default function App() {
           : `Metrics successfully compiled via: ${response.system}`
       );
     } catch (globalError) {
-      console.error("Global unified search cascade block error:", globalError);
+      console.warn("Unified search query not found or failed, checking fallback local DB...", globalError);
       
       // FALLBACK PATH: Query the local foodDatabase & offline database file if Unified Search fails
       try {
         const bestMatch = await fallbackLocalSearch(searchStr);
-        if (bestMatch && bestMatch.name && bestMatch.name.trim()) {
+        if (bestMatch && bestMatch.name && bestMatch.name.trim() && typeof bestMatch.carbs === 'number' && !isNaN(bestMatch.carbs) && bestMatch.carbs > 0) {
           addFoodToUserDb(bestMatch.name, bestMatch.carbs, bestMatch.unit);
           if (showCustomForm) {
             setCustomName(bestMatch.name);
             setCustomCarbs(bestMatch.carbs);
           } else {
-            addFoodToMeal(bestMatch.name, bestMatch.carbs, bestMatch.unit);
+            handlePromptFoodPortion(bestMatch.name, bestMatch.carbs, bestMatch.unit);
           }
           alert(
             language === 'ar'
-              ? `فشل الاتصال بالإنترنت/الذكاء الاصطناعي.\nتم العثور على طعام مطابق في قاعدة البيانات الملحقة: "${bestMatch.name}" (${bestMatch.carbs} جم كارب) وتمت إضافته!`
-              : `AI/Network search is unavailable.\nFound offline match in backup database: "${bestMatch.name}" (${bestMatch.carbs}g carbs) and added it!`
+              ? `تم العثور على طعام مطابق في قاعدة البيانات الملحقة: "${bestMatch.name}" (${bestMatch.carbs} جم كارب) وتمت إضافته!`
+              : `Found offline match in backup database: "${bestMatch.name}" (${bestMatch.carbs}g carbs) and added it!`
           );
         } else {
-          alert(language === 'ar' ? "لم يتم العثور على نتائج أو حدث خطأ." : "No results found or an error occurred.");
+          const notFoundMsg = language === 'ar' ? "عذراً، لم نتمكن من العثور على طعامك." : "Sorry, we can't find your food.";
+          alert(notFoundMsg);
+          showToast(notFoundMsg);
         }
       } catch (fallbackError) {
-        alert(language === 'ar' ? "لم يتم العثور على نتائج أو حدث خطأ." : "No results found or an error occurred.");
+        const notFoundMsg = language === 'ar' ? "عذراً، لم نتمكن من العثور على طعامك." : "Sorry, we can't find your food.";
+        alert(notFoundMsg);
+        showToast(notFoundMsg);
       }
     } finally {
       setIsUnifiedLoading(false);
@@ -2176,7 +2928,7 @@ export default function App() {
 
     const newEntry: HistoryEntry = {
       id: Date.now().toString(),
-      date: new Date().toISOString(),
+      date: pendingMealTimestamp || new Date().toISOString(),
       meal,
       mealTiming,
       icRatioUsed: currentMealIc,
@@ -2187,7 +2939,7 @@ export default function App() {
 
     // Auto log blood sugar reading if provided
     if (typeof mgDl === 'number' && mgDl > 0) {
-      let mealKey: keyof DailyReading = 'beforeBreakfast';
+      let mealKey: DailyMealField = 'beforeBreakfast';
       if (meal === 'breakfast') mealKey = mealTiming === 'before' ? 'beforeBreakfast' : 'afterBreakfast2h';
       else if (meal === 'lunch') mealKey = mealTiming === 'before' ? 'beforeLunch' : 'afterLunch2h';
       else if (meal === 'dinner') mealKey = mealTiming === 'before' ? 'beforeDinner' : 'afterDinner2h';
@@ -2200,7 +2952,9 @@ export default function App() {
     setHistory(updatedHistory);
     secureStorage.setItem('hero_history', JSON.stringify(updatedHistory));
     setCurrentMealItems([]);
+    setPendingMealTimestamp(null);
     setIsDoseWarning(false);
+    triggerNotificationSuccess();
     showToast(language === 'ar' ? 'تم حفظ سجل الوجبة والأنسولين بنجاح! 🎯' : 'Meal and insulin logged successfully! 🎯');
   };
 
@@ -2216,50 +2970,6 @@ export default function App() {
     addFoodToMeal(name, carbs, unit);
   };
 
-  const handleImportIsensReadings = async (readings: Array<{ value: number; timestamp: number }>) => {
-    if (!readings || readings.length === 0) return;
-    const today = getLocalYMD();
-    let updated = [...dailyReadings];
-    let existingIndex = updated.findIndex(r => r.date === today);
-
-    readings.forEach(r => {
-      const timeStr = new Date(r.timestamp).toTimeString().substring(0, 5);
-      const newExtra: ExtraReading = {
-        id: Math.random().toString(36).substr(2, 9),
-        time: timeStr,
-        label: language === 'ar' ? 'جهاز iSens' : 'iSens Meter',
-        mgdl: r.value.toString()
-      };
-
-      if (existingIndex >= 0) {
-        updated[existingIndex] = {
-          ...updated[existingIndex],
-          extraReadings: [...(updated[existingIndex].extraReadings || []), newExtra]
-        };
-      } else {
-        const newReading: DailyReading = {
-          id: Math.random().toString(36).substr(2, 9),
-          date: today,
-          beforeBreakfast: '',
-          afterBreakfast2h: '',
-          beforeLunch: '',
-          afterLunch2h: '',
-          beforeDinner: '',
-          afterDinner2h: '',
-          beforeBed: '',
-          duringSleep: '',
-          notes: language === 'ar' ? 'مستورد من جهاز iSens' : 'Imported from iSens Device',
-          extraReadings: [newExtra]
-        };
-        updated = [newReading, ...updated];
-        existingIndex = 0;
-      }
-    });
-
-    setDailyReadings(updated);
-    await saveReadingsToAndroidDataFolder(updated);
-  };
-
   const addDailyReading = () => {
     const targetDate = logDateFilter || getLocalYMD();
     
@@ -2269,8 +2979,9 @@ export default function App() {
       return;
     }
 
+    const newId = Date.now().toString();
     const newReading: DailyReading = {
-      id: Date.now().toString(),
+      id: newId,
       date: targetDate,
       beforeBreakfast: '',
       afterBreakfast2h: '',
@@ -2283,6 +2994,8 @@ export default function App() {
       notes: ''
     };
     setDailyReadings([newReading, ...dailyReadings]);
+    setHighlightedReadingId(newId);
+    setTimeout(() => setHighlightedReadingId(null), 3000);
   };
 
   const updateDailyReading = (id: string, field: keyof DailyReading, value: string) => {
@@ -2506,6 +3219,96 @@ export default function App() {
               </div>
             </div>
 
+            {/* Birth Date Section */}
+            <div className={isRtl ? "text-right" : "text-left"}>
+              <label className="text-[11px] font-black text-gray-500 uppercase flex items-center justify-between px-2 mb-2">
+                <span className="flex items-center gap-2">
+                  <Calendar size={13} className="text-emerald-500" />
+                  {language === 'ar' ? 'تاريخ ميلاد البطل (السنة - الشهر - اليوم)' : 'Hero Birth Date (Year - Month - Day)'}
+                </span>
+                <span className="text-[10px] text-emerald-600 font-extrabold">
+                  {language === 'ar' ? 'حساب العمر تلقائياً 🎂' : 'Auto-calculate age 🎂'}
+                </span>
+              </label>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                {/* Year */}
+                <div>
+                  <span className="text-[10px] text-gray-400 font-bold block mb-1 px-1">
+                    {language === 'ar' ? 'السنة' : 'Year'}
+                  </span>
+                  <select
+                    value={birthYear}
+                    onChange={(e) => setBirthYear(e.target.value === '' ? '' : Number(e.target.value))}
+                    className="w-full py-3.5 px-2 rounded-2xl neumorphic-inset border-none outline-none text-xs sm:text-sm font-bold text-center text-gray-800 bg-transparent cursor-pointer"
+                  >
+                    <option value="">{language === 'ar' ? 'السنة' : 'Year'}</option>
+                    {Array.from({ length: 45 }).map((_, i) => {
+                      const yr = new Date().getFullYear() - i;
+                      return <option key={yr} value={yr}>{yr}</option>;
+                    })}
+                  </select>
+                </div>
+
+                {/* Month */}
+                <div>
+                  <span className="text-[10px] text-gray-400 font-bold block mb-1 px-1">
+                    {language === 'ar' ? 'الشهر' : 'Month'}
+                  </span>
+                  <select
+                    value={birthMonth}
+                    onChange={(e) => setBirthMonth(e.target.value === '' ? '' : Number(e.target.value))}
+                    className="w-full py-3.5 px-2 rounded-2xl neumorphic-inset border-none outline-none text-xs sm:text-sm font-bold text-center text-gray-800 bg-transparent cursor-pointer"
+                  >
+                    <option value="">{language === 'ar' ? 'الشهر' : 'Month'}</option>
+                    {Array.from({ length: 12 }).map((_, i) => (
+                      <option key={i + 1} value={i + 1}>
+                        {i + 1} {language === 'ar' ? `(${['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'][i]})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Day */}
+                <div>
+                  <span className="text-[10px] text-gray-400 font-bold block mb-1 px-1">
+                    {language === 'ar' ? 'اليوم' : 'Day'}
+                  </span>
+                  <select
+                    value={birthDay}
+                    onChange={(e) => setBirthDay(e.target.value === '' ? '' : Number(e.target.value))}
+                    className="w-full py-3.5 px-2 rounded-2xl neumorphic-inset border-none outline-none text-xs sm:text-sm font-bold text-center text-gray-800 bg-transparent cursor-pointer"
+                  >
+                    <option value="">{language === 'ar' ? 'اليوم' : 'Day'}</option>
+                    {Array.from({ length: 31 }).map((_, i) => (
+                      <option key={i + 1} value={i + 1}>{i + 1}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Calculated Age Card */}
+              {birthYear !== '' && birthMonth !== '' && birthDay !== '' && (
+                <div className="mt-3 p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold flex items-center justify-between gap-2 shadow-sm animate-fadeIn">
+                  <div className="flex items-center gap-2.5">
+                    <Cake size={20} className="text-emerald-600 animate-bounce shrink-0" />
+                    <div>
+                      <p className="text-xs text-emerald-950 font-black">
+                        {language === 'ar'
+                          ? `العمر المحسوب: ${calculateHeroAgeDetails(birthYear, birthMonth, birthDay)?.formattedTextAr || `${userAge} سنة`}`
+                          : `Calculated Age: ${calculateHeroAgeDetails(birthYear, birthMonth, birthDay)?.formattedTextEn || `${userAge} yrs`}`}
+                      </p>
+                      <p className="text-[10px] text-emerald-700 font-medium">
+                        {language === 'ar' ? 'يتم تحديث العمر وحفظ السنوات تلقائياً لعمل حفلة عيد الميلاد لكل سنة جديدة! 🎈' : 'Age updates automatically and celebrates every new hero birthday year! 🎈'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <span className="text-xl shrink-0">🎂🎉</span>
+                </div>
+              )}
+            </div>
+
             <div className="grid grid-cols-2 gap-4">
               <div className={isRtl ? "text-right" : "text-left"}>
                 <label className="text-[11px] font-black text-gray-500 uppercase flex items-center gap-2 px-2 mb-2">
@@ -2591,27 +3394,53 @@ export default function App() {
                 </button>
               </div>
               <div className="space-y-3">
-                {emergencyPhones.map((phone, idx) => (
-                  <div key={idx} className="relative group">
+                {emergencyPhones.length === 0 ? (
+                  <div className="relative group">
                     <input 
                       type="tel" 
-                      value={phone}
+                      value=""
                       onChange={(e) => {
-                        const newPhones = [...emergencyPhones];
-                        newPhones[idx] = e.target.value;
-                        setEmergencyPhones(newPhones);
+                        if (e.target.value) {
+                          const newPhones = [e.target.value];
+                          setEmergencyPhones(newPhones);
+                          secureStorage.setItem('hero_emergency_phone', JSON.stringify(newPhones));
+                          updateActiveHeroInList({ emergencyPhones: newPhones });
+                        }
                       }}
                       className="w-full py-4 px-6 rounded-2xl neumorphic-inset border-none outline-none text-lg font-medium text-center text-gray-700"
-                      placeholder="000 000 000"
+                      placeholder={language === 'ar' ? 'أدخل رقم الطوارئ (مثال: 01012345678)' : 'Enter emergency phone (e.g. 01012345678)'}
                     />
-                    <button 
-                      onClick={() => setEmergencyPhones(emergencyPhones.filter((_, i) => i !== idx))}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 p-2 text-red-400 hover:text-red-500 transition-colors"
-                    >
-                      <Trash2 size={16} />
-                    </button>
                   </div>
-                ))}
+                ) : (
+                  emergencyPhones.map((phone, idx) => (
+                    <div key={idx} className="relative group">
+                      <input 
+                        type="tel" 
+                        value={phone}
+                        onChange={(e) => {
+                          const newPhones = [...emergencyPhones];
+                          newPhones[idx] = e.target.value;
+                          setEmergencyPhones(newPhones);
+                          secureStorage.setItem('hero_emergency_phone', JSON.stringify(newPhones));
+                          updateActiveHeroInList({ emergencyPhones: newPhones });
+                        }}
+                        className="w-full py-4 px-6 rounded-2xl neumorphic-inset border-none outline-none text-lg font-medium text-center text-gray-700"
+                        placeholder="000 000 000"
+                      />
+                      <button 
+                        onClick={() => {
+                          const newPhones = emergencyPhones.filter((_, i) => i !== idx);
+                          setEmergencyPhones(newPhones);
+                          secureStorage.setItem('hero_emergency_phone', JSON.stringify(newPhones));
+                          updateActiveHeroInList({ emergencyPhones: newPhones });
+                        }}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 p-2 text-red-400 hover:text-red-500 transition-colors"
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                    </div>
+                  ))
+                )}
                 <button 
                   onClick={() => setEmergencyPhones([...emergencyPhones, ''])}
                   className="w-full py-3 rounded-2xl neumorphic-flat text-emerald-600 text-sm font-bold flex items-center justify-center gap-2 hover:bg-emerald-50 transition-all border border-emerald-100/50"
@@ -2662,82 +3491,149 @@ export default function App() {
   return (
     <div className="min-h-[100dvh] font-sans pb-44 bg-[#f0f2f5] dark:bg-black" dir={isRtl ? "rtl" : "ltr"}>
       {/* Curved Header */}
-      <header className="relative bg-emerald-500 dark:bg-black dark:border-b dark:border-zinc-900 text-white pt-8 pb-20 rounded-b-[40px] shadow-xl overflow-hidden">
-        <div className="absolute top-0 right-0 w-96 h-96 bg-white/10 rounded-full -mr-48 -mt-48 blur-3xl" />
-        <div className="absolute bottom-0 left-0 w-80 h-80 bg-emerald-400/20 rounded-full -ml-32 -mb-32 blur-2xl" />
+      <header className="relative bg-emerald-500 dark:bg-black dark:border-b dark:border-zinc-900 text-white pt-3 sm:pt-6 pb-12 sm:pb-16 rounded-b-[24px] sm:rounded-b-[36px] shadow-xl overflow-hidden">
+        <div className="absolute top-0 right-0 w-96 h-96 bg-white/10 rounded-full -mr-48 -mt-48 blur-3xl pointer-events-none" />
+        <div className="absolute bottom-0 left-0 w-80 h-80 bg-emerald-400/20 rounded-full -ml-32 -mb-32 blur-2xl pointer-events-none" />
         
-        <div className="container mx-auto px-6 flex justify-between items-center relative z-10">
-          <div className="flex items-center gap-4">
-            <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-3xl bg-white/20 p-1 border border-white/30 backdrop-blur-md overflow-hidden shadow-inner">
+        <div className="container mx-auto px-3 sm:px-6 flex justify-between items-center relative z-10 gap-2">
+          <div className="flex items-center gap-2 sm:gap-3.5 min-w-0">
+            {/* Avatar & Clickable Hero Switcher */}
+            <div 
+              onClick={() => setShowHeroSwitcherModal(true)}
+              className="w-11 h-11 sm:w-16 sm:h-16 rounded-2xl sm:rounded-3xl bg-white/20 p-0.5 sm:p-1 border border-white/30 backdrop-blur-md overflow-hidden shadow-inner cursor-pointer hover:scale-105 transition-all relative group shrink-0"
+              title={language === 'ar' ? 'انقر للتبديل بين أبطال العائلة' : 'Click to switch family heroes'}
+            >
               {userImage ? (
-                <img src={userImage} alt="Hero" className="w-full h-full object-cover rounded-2xl" />
+                <img src={userImage} alt="Hero" className="w-full h-full object-cover rounded-xl sm:rounded-2xl" />
               ) : (
-                <div className="w-full h-full flex items-center justify-center bg-white/10 rounded-2xl">
-                  <User className="w-10 h-10" />
+                <div className="w-full h-full flex items-center justify-center bg-white/10 rounded-xl sm:rounded-2xl">
+                  <User className="w-6 h-6 sm:w-8 sm:h-8" />
+                </div>
+              )}
+              {heroesList.length > 1 && (
+                <div className="absolute bottom-0 right-0 bg-emerald-600 text-white p-0.5 rounded-full border border-white shadow-md">
+                  <Users size={10} className="sm:w-3 sm:h-3" />
                 </div>
               )}
             </div>
-            <div>
-              <h1 className="text-2xl sm:text-3xl font-black tracking-tight flex items-center gap-2">
-                <span>{userName}</span>
-                <span className="text-xl" title={userGender === 'male' ? 'Boy' : 'Girl'}>{userGender === 'male' ? '👦' : '👧'}</span>
-              </h1>
-              <div className="flex items-center gap-1 text-emerald-100 text-sm font-medium">
-                <Trophy className="w-4 h-4" />
-                <span>{t.hero}</span>
+
+            {/* Hero Name, Arrow Switcher & Plus Button */}
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  onClick={() => setShowHeroSwitcherModal(true)}
+                  className="text-base sm:text-2xl font-black tracking-tight flex items-center gap-1 hover:text-emerald-100 transition-colors cursor-pointer text-start truncate max-w-[130px] sm:max-w-none"
+                  title={language === 'ar' ? 'انقر لفتح واستعراض قائمة أبطال العائلة' : 'Click to open family heroes list'}
+                >
+                  <span className="truncate">{userName}</span>
+                  <span className="text-sm sm:text-lg" title={userGender === 'male' ? 'Boy' : 'Girl'}>{userGender === 'male' ? '👦' : '👧'}</span>
+                  <ChevronDown size={16} className="text-emerald-100 animate-bounce shrink-0 sm:w-5 sm:h-5" />
+                </button>
+
+                {/* Plus Button to add a new hero */}
+                <button
+                  onClick={handleAddNewHero}
+                  className="p-1 sm:p-1.5 bg-white/20 hover:bg-white/30 text-white border border-white/40 rounded-xl shadow-md transition-all active:scale-95 flex items-center justify-center cursor-pointer shrink-0"
+                  title={language === 'ar' ? 'إضافة بطل جديد للعائلة (+)' : 'Add new family hero (+)'}
+                >
+                  <Plus size={14} className="font-black sm:w-4 sm:h-4" />
+                </button>
+              </div>
+
+              {/* Subtitle / Hero Count Badge */}
+              <div className="flex items-center gap-1.5 text-emerald-100 text-[10px] sm:text-xs font-medium mt-0.5 flex-wrap">
+                <div 
+                  onClick={() => setShowHeroSwitcherModal(true)}
+                  className="flex items-center gap-1 cursor-pointer bg-white/10 px-2 py-0.5 rounded-full hover:bg-white/20 transition-all border border-white/20"
+                >
+                  <Trophy className="w-3 h-3 text-amber-300" />
+                  <span>{t.hero}</span>
+                  {heroesList.length > 1 && (
+                    <span className="font-extrabold text-amber-300">
+                      ({isRtl ? `${heroesList.length}` : `${heroesList.length}`})
+                    </span>
+                  )}
+                </div>
+
+                {/* 29 Achievements Board Quick Counter Badge */}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('hero')}
+                  className="flex items-center gap-1 cursor-pointer bg-amber-400/20 text-amber-200 px-2.5 py-0.5 rounded-full hover:bg-amber-400/30 transition-all border border-amber-300/30 font-bold"
+                  title={language === 'ar' ? `لوحة الأوسمة (${achievementStats.totalUnlocked} من ${achievementStats.totalCount} مكتمل)` : `Achievements Board (${achievementStats.totalUnlocked} of ${achievementStats.totalCount} unlocked)`}
+                >
+                  <Trophy className="w-3 h-3 text-amber-300" />
+                  <span className="font-mono text-[11px] font-black">{achievementStats.totalUnlocked}/{achievementStats.totalCount}</span>
+                </button>
+
+                {/* Hero Birthday Party Trigger Button (Visible strictly on birthday) */}
+                {heroAgeDetails?.isBirthdayToday && (
+                  <button
+                    onClick={() => setShowBirthdayPartyModal(true)}
+                    className="flex items-center gap-1 cursor-pointer bg-amber-400/30 text-amber-200 px-2 py-0.5 rounded-full hover:bg-amber-400/40 transition-all border border-amber-300/40 font-bold animate-pulse"
+                    title={language === 'ar' ? 'حفلة عيد ميلاد البطل 🎉' : 'Hero Birthday Celebration 🎉'}
+                  >
+                    <Cake size={11} className="text-amber-300 animate-bounce" />
+                    <span>{language === 'ar' ? 'الحفلة 🎂' : 'Party 🎂'}</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
           
-          <div className="flex items-center gap-2 sm:gap-3">
-            {isSecretConsoleUnlocked && (
-              <button
-                onClick={() => setIsSecretConsoleOpen(true)}
-                className="px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-xl sm:rounded-2xl bg-slate-900/90 text-violet-300 border border-violet-500/60 shadow-lg hover:bg-slate-800 transition-all active:scale-95 flex items-center gap-1.5 text-xs font-mono font-bold cursor-pointer"
-                title={language === 'ar' ? 'فتح سجل الأكواد السري والطلبات' : 'Open Secret Code Console'}
-              >
-                <Terminal size={15} className="text-emerald-400 animate-pulse shrink-0" />
-                <span className="hidden sm:inline">{language === 'ar' ? 'سجل الكود' : 'Code Logs'}</span>
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-              </button>
-            )}
-            <SosButton language={language} />
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Quick Settings & Developer Tools Trigger */}
+            <button
+              type="button"
+              onClick={() => {
+                setShowSettingsModal(true);
+              }}
+              className="p-1.5 sm:px-3 sm:py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 backdrop-blur-md shadow-sm transition-all active:scale-95 flex items-center gap-1.5 text-xs font-bold text-white cursor-pointer"
+              title={language === 'ar' ? 'الإعدادات وأدوات المطور وسجل النظام' : 'Settings, Developer Hub & System Logs'}
+            >
+              <Settings size={15} className="text-white shrink-0" />
+              <span className="hidden sm:inline text-xs font-black">
+                {language === 'ar' ? 'الإعدادات' : 'Settings'}
+              </span>
+            </button>
+
+            {/* Apple HealthKit & Google Fit Header Quick Hub */}
+            <button
+              type="button"
+              onClick={() => setShowGoogleHealthModal(true)}
+              className="p-1.5 sm:px-3 sm:py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 backdrop-blur-md shadow-sm transition-all active:scale-95 flex items-center gap-1.5 text-xs font-bold text-white cursor-pointer"
+              title={language === 'ar' ? 'مزامنة Apple HealthKit و Google Fit (خطوات، وزن، نشاط)' : 'Apple HealthKit & Google Fit Sync (Steps, Weight, Activity)'}
+            >
+              <Activity size={15} className="text-emerald-200 animate-pulse shrink-0" />
+              <span className="hidden sm:inline text-xs font-black">
+                {language === 'ar' ? 'صحة البطل 🍏🟢' : 'Hero Health 🍏🟢'}
+              </span>
+            </button>
 
             {/* Voice Assistant Trigger */}
             <button
               type="button"
               onClick={() => setShowVoiceAssistantModal(true)}
-              className="px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-xl sm:rounded-2xl bg-emerald-400 text-slate-950 border border-emerald-300 shadow-lg hover:bg-emerald-300 transition-all active:scale-95 flex items-center gap-1.5 text-xs font-black cursor-pointer animate-bounce"
-              title={language === 'ar' ? 'المساعد الصوتي هيرو (قل: هيرو!)' : 'Hero Voice Assistant (Say "Hero")'}
+              className="p-1.5 sm:px-3 sm:py-2 rounded-xl bg-emerald-400 text-slate-950 border border-emerald-300 shadow-md hover:bg-emerald-300 transition-all active:scale-95 flex items-center gap-1.5 text-xs font-black cursor-pointer relative"
+              title={language === 'ar' ? 'المساعد الصوتي هيرو (قل: "هيرو!" لتشغيله صوتاً)' : 'Hero Voice Assistant (Say "Hero!" to wake hands-free)'}
             >
-              <Mic size={15} className="text-slate-950" />
-              <span className="hidden sm:inline">{language === 'ar' ? 'المساعد الصوتي 🎙️' : 'Hero Voice 🎙️'}</span>
+              <div className="relative flex items-center justify-center">
+                <Mic size={14} className="text-slate-950 shrink-0" />
+                <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-emerald-950 animate-ping" />
+              </div>
+              <span className="hidden lg:inline">{language === 'ar' ? 'المساعد الصوتي 🎙️' : 'Voice 🎙️'}</span>
+              <span className="hidden xl:inline text-[9px] bg-slate-950 text-emerald-300 px-1.5 py-0.5 rounded-full font-bold uppercase tracking-wider">
+                {language === 'ar' ? 'قل: هيرو!' : 'Say "Hero!"'}
+              </span>
             </button>
-
-            {/* Google Health SDK Connector Button */}
-            <button
-              type="button"
-              onClick={() => setShowGoogleHealthModal(true)}
-              className="px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-xl sm:rounded-2xl bg-teal-500/20 text-teal-200 border border-teal-400/40 shadow-lg hover:bg-teal-500/30 transition-all active:scale-95 flex items-center gap-1.5 text-xs font-black cursor-pointer"
-              title={language === 'ar' ? 'ربط ومزامنة Google Health API SDK' : 'Connect & Sync Google Health API SDK'}
-            >
-              <Heart size={15} className="text-teal-400 animate-pulse shrink-0" />
-              <span className="hidden sm:inline">{language === 'ar' ? 'Google Health 🟢' : 'Google Health 🟢'}</span>
-            </button>
-            {/* Online/Offline status indicator */}
-            <div className={`flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1 sm:py-1.5 rounded-full border border-white/20 text-[10px] sm:text-xs font-bold ${isOnline ? 'bg-emerald-400/20 text-emerald-50' : 'bg-red-400/30 text-white'}`} title={isOnline ? 'Online' : 'Offline Mode'}>
-              <div className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-300 animate-pulse' : 'bg-red-400'}`}></div>
-              <span className="hidden sm:inline">{isOnline ? (language === 'ar' ? 'متصل' : 'Online') : (language === 'ar' ? 'غير متصل (DB محلي)' : 'Offline (Local DB)')}</span>
-              <span className="sm:hidden">{isOnline ? (language === 'ar' ? 'متصل' : 'Online') : (language === 'ar' ? 'غير متصل' : 'Offline')}</span>
-            </div>
 
             <button 
               onClick={() => setIsSidebarOpen(true)}
-              className="w-10 h-10 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl bg-white/20 flex items-center justify-center border border-white/30 hover:bg-white/30 transition-all active:scale-90 shadow-lg relative"
+              className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl bg-white/20 flex items-center justify-center border border-white/30 hover:bg-white/30 transition-all active:scale-90 shadow-md relative shrink-0"
               title={language === 'ar' ? 'القائمة والتحكم' : 'Menu & Control'}
             >
-              <Menu className="w-5 h-5 sm:w-7 sm:h-7" />
-              <span className="absolute -top-1 -right-1 bg-white text-emerald-600 text-[9px] sm:text-[10px] font-black px-1 sm:px-1.5 py-0 sm:py-0.5 rounded-lg uppercase shadow-sm">
+              <Menu className="w-5 h-5 sm:w-6 sm:h-6" />
+              <span className="absolute -top-1 -right-1 bg-white text-emerald-600 text-[8px] sm:text-[9px] font-black px-1 py-0 rounded-md uppercase shadow-sm">
                 {language}
               </span>
             </button>
@@ -2771,9 +3667,10 @@ export default function App() {
                   { id: 'sugarStory', icon: BookOpen },
                   { id: 'calculator', icon: Calculator },
                   { id: 'log', icon: HistoryIcon },
-                  { id: 'devices', icon: Activity },
                   { id: 'emergency', icon: AlertTriangle },
                   { id: 'hero', icon: Trophy },
+                  { id: 'secretConsole', icon: Terminal },
+                  { id: 'godMode', icon: Zap },
                 ].find(tab => tab.id === activeTab) || { icon: BookOpen };
                 const IconComp = currentTab.icon;
                 return <IconComp className="w-6 h-6 sm:w-7 sm:h-7 animate-pulse text-emerald-500 dark:text-emerald-400" />;
@@ -2788,9 +3685,10 @@ export default function App() {
                   { id: 'sugarStory', label: t.sugarStory },
                   { id: 'calculator', label: t.calculator },
                   { id: 'log', label: t.log },
-                  { id: 'devices', label: language === 'ar' ? 'الأجهزة' : 'Devices' },
                   { id: 'emergency', label: t.emergencyTab },
                   { id: 'hero', label: t.heroCorner },
+                  { id: 'secretConsole', label: language === 'ar' ? 'سجل الأكواد والطلبات السري 💻' : 'Secret Code & Request Log 💻' },
+                  { id: 'godMode', label: language === 'ar' ? 'وضع المطور الخارق (God Mode ⚡)' : 'God Mode & 7 APIs Hub ⚡' },
                 ].find(tab => tab.id === activeTab)?.label}
               </span>
             </div>
@@ -2803,7 +3701,7 @@ export default function App() {
         </button>
       </div>
 
-      <main className="container mx-auto px-4 sm:px-6 mt-12 max-w-3xl">
+      <main id="main-content" tabIndex={-1} className="container mx-auto px-4 sm:px-6 mt-12 max-w-3xl outline-none">
         {/* Pediatric Health Alert Banner for Children under 15 */}
         {userAge !== '' && Number(userAge) < 15 && (
           <motion.div 
@@ -2849,6 +3747,50 @@ export default function App() {
             </div>
           </motion.div>
         )}
+
+        {/* Entrainment Vagus Breathing Ring ("The Calming Vagus Pulse") */}
+        <div className="mb-8 p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-emerald-500/10 via-teal-500/10 to-sky-500/10 border border-emerald-500/20 backdrop-blur-sm shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-2xl bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 border border-emerald-500/30 shadow-xs">
+                <Wind size={22} className="animate-pulse" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h4 className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
+                    {language === 'ar' ? 'حلقة التنفس الهادئ (The Calming Vagus Pulse 🌿)' : 'Calming Vagus Breathing Ring 🌿'}
+                  </h4>
+                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                    5.5s
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {language === 'ar' ? 'إيقاع تنفسي بيولوجي 5.5 ثوانٍ لتهدئة التوتر وخفض مقاومة الإنسولين' : '5.5s entrainment rhythm to soothe stress & lower glycemic spikes'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowBreathingPulse(!showBreathingPulse)}
+              className="px-4 py-2 rounded-2xl bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-slate-700 text-emerald-700 dark:text-emerald-300 font-bold text-xs border border-emerald-500/30 shadow-sm cursor-pointer transition-all shrink-0 self-start sm:self-center"
+            >
+              {showBreathingPulse ? (language === 'ar' ? 'إخفاء حلقة التنفس' : 'Hide Pulse') : (language === 'ar' ? 'بدء التنفس الهادئ 🧘' : 'Start Calming Breath 🧘')}
+            </button>
+          </div>
+
+          <AnimatePresence>
+            {showBreathingPulse && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                className="pt-6 overflow-hidden flex justify-center border-t border-emerald-500/20 mt-4"
+              >
+                <EntrainmentPulseRing language={language === 'ar' ? 'ar' : 'en'} size={150} />
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
 
         {/* Daily Insulin Units Goal & Progress Ring Card */}
         {(() => {
@@ -3026,6 +3968,9 @@ export default function App() {
               </div>
             </motion.div>
           )}
+
+
+
           {activeTab === 'calculator' && (
             <motion.div 
               key="calc"
@@ -3131,7 +4076,7 @@ export default function App() {
                   {language === 'ar' ? 'اختر الوجبة وتوقيت التسجيل' : 'Select Meal & Timing'}
                 </h2>
                 
-                {/* Meal Buttons */}
+                {/* Meal Buttons with Biophilic Haptic Tactile Press */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   {[
                     { id: 'breakfast', label: language === 'ar' ? 'الإفطار 🌅' : 'Breakfast 🌅', icon: Apple },
@@ -3139,19 +4084,20 @@ export default function App() {
                     { id: 'dinner', label: language === 'ar' ? 'العشاء 🌙' : 'Dinner 🌙', icon: Moon },
                     { id: 'snack', label: language === 'ar' ? 'سناك 🍎' : 'Snack 🍎', icon: Cookie },
                   ].map((item) => (
-                    <button
+                    <BiophilicHapticCard
                       key={item.id}
-                      type="button"
                       onClick={() => setMeal(item.id as MealType)}
-                      className={`py-4 px-3 rounded-3xl flex flex-col items-center justify-center gap-2 transition-all cursor-pointer ${
+                      selected={meal === item.id}
+                      ariaLabel={item.label}
+                      className={`py-4 px-3 rounded-3xl flex flex-col items-center justify-center gap-2 transition-all ${
                         meal === item.id 
-                          ? 'neumorphic-button-active border-2 border-emerald-500/30 scale-[1.02]' 
+                          ? 'neumorphic-button-active border-2 border-emerald-500/30' 
                           : 'neumorphic-card hover:bg-gray-50 dark:hover:bg-slate-800'
                       }`}
                     >
                       <item.icon className={`w-6 h-6 ${meal === item.id ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-400'}`} />
                       <span className={`text-xs font-black ${meal === item.id ? 'text-emerald-700 dark:text-emerald-300' : 'text-gray-500'}`}>{item.label}</span>
-                    </button>
+                    </BiophilicHapticCard>
                   ))}
                 </div>
 
@@ -3267,39 +4213,88 @@ export default function App() {
 
                     <div className="flex gap-2 mt-4 overflow-x-auto pb-2">
                       <button 
-                        onClick={() => setTrend('doubleDown')}
-                        className={`p-3 rounded-2xl flex-1 min-w-[60px] border-2 transition-all ${trend === 'doubleDown' ? 'border-red-500 bg-red-50 text-red-600' : 'border-gray-50 bg-gray-50 text-gray-400'}`}
-                        title="Falling Fast"
+                        onClick={() => { setTrend('doubleDown'); triggerSelectionChanged(); }}
+                        className={`p-2.5 sm:p-3 rounded-2xl flex-1 min-w-[60px] border-2 transition-all flex flex-col items-center justify-center cursor-pointer ${
+                          trend === 'doubleDown' 
+                            ? 'border-red-500 bg-red-50 text-red-600 shadow-md shadow-red-500/20 scale-105 ring-2 ring-red-400/30' 
+                            : 'border-gray-50 bg-gray-50 text-gray-400 hover:bg-gray-100'
+                        }`}
+                        title={language === 'ar' ? 'هبوط سريع' : 'Falling Fast'}
                       >
-                        <span className="font-black text-xl">↓↓</span>
+                        <span className={`font-black text-xl leading-none inline-block ${trend === 'doubleDown' ? 'animate-trend-double-down text-red-600' : ''}`}>
+                          ↓↓
+                        </span>
+                        <span className="text-[9px] sm:text-[10px] font-extrabold mt-1 opacity-80 whitespace-nowrap">
+                          {language === 'ar' ? 'هبوط سريع' : 'Fast Drop'}
+                        </span>
                       </button>
+
                       <button 
-                        onClick={() => setTrend('down')}
-                        className={`p-3 rounded-2xl flex-1 min-w-[60px] border-2 transition-all ${trend === 'down' ? 'border-amber-400 bg-amber-50 text-amber-500' : 'border-gray-50 bg-gray-50 text-gray-400'}`}
-                        title="Trending Down"
+                        onClick={() => { setTrend('down'); triggerSelectionChanged(); }}
+                        className={`p-2.5 sm:p-3 rounded-2xl flex-1 min-w-[60px] border-2 transition-all flex flex-col items-center justify-center cursor-pointer ${
+                          trend === 'down' 
+                            ? 'border-amber-400 bg-amber-50 text-amber-500 shadow-md shadow-amber-500/20 scale-105 ring-2 ring-amber-300/30' 
+                            : 'border-gray-50 bg-gray-50 text-gray-400 hover:bg-gray-100'
+                        }`}
+                        title={language === 'ar' ? 'هبوط' : 'Trending Down'}
                       >
-                        <span className="font-black text-xl">↓</span>
+                        <span className={`font-black text-xl leading-none inline-block ${trend === 'down' ? 'animate-trend-down text-amber-500' : ''}`}>
+                          ↓
+                        </span>
+                        <span className="text-[9px] sm:text-[10px] font-extrabold mt-1 opacity-80 whitespace-nowrap">
+                          {language === 'ar' ? 'هبوط' : 'Dropping'}
+                        </span>
                       </button>
+
                       <button 
-                        onClick={() => setTrend('flat')}
-                        className={`p-3 rounded-2xl flex-1 min-w-[60px] border-2 transition-all ${trend === 'flat' ? 'border-emerald-500 bg-emerald-50 text-emerald-600' : 'border-gray-50 bg-gray-50 text-gray-400'}`}
-                        title="Stable"
+                        onClick={() => { setTrend('flat'); triggerSelectionChanged(); }}
+                        className={`p-2.5 sm:p-3 rounded-2xl flex-1 min-w-[60px] border-2 transition-all flex flex-col items-center justify-center cursor-pointer ${
+                          trend === 'flat' 
+                            ? 'border-emerald-500 bg-emerald-50 text-emerald-600 shadow-md shadow-emerald-500/20 scale-105 ring-2 ring-emerald-400/30' 
+                            : 'border-gray-50 bg-gray-50 text-gray-400 hover:bg-gray-100'
+                        }`}
+                        title={language === 'ar' ? 'مستقر' : 'Stable'}
                       >
-                        <span className="font-black text-xl">→</span>
+                        <span className={`font-black text-xl leading-none inline-block ${trend === 'flat' ? 'animate-trend-flat text-emerald-600' : ''}`}>
+                          →
+                        </span>
+                        <span className="text-[9px] sm:text-[10px] font-extrabold mt-1 opacity-80 whitespace-nowrap">
+                          {language === 'ar' ? 'مستقر' : 'Stable'}
+                        </span>
                       </button>
+
                       <button 
-                        onClick={() => setTrend('up')}
-                        className={`p-3 rounded-2xl flex-1 min-w-[60px] border-2 transition-all ${trend === 'up' ? 'border-amber-400 bg-amber-50 text-amber-500' : 'border-gray-50 bg-gray-50 text-gray-400'}`}
-                        title="Trending Up"
+                        onClick={() => { setTrend('up'); triggerSelectionChanged(); }}
+                        className={`p-2.5 sm:p-3 rounded-2xl flex-1 min-w-[60px] border-2 transition-all flex flex-col items-center justify-center cursor-pointer ${
+                          trend === 'up' 
+                            ? 'border-amber-400 bg-amber-50 text-amber-500 shadow-md shadow-amber-500/20 scale-105 ring-2 ring-amber-300/30' 
+                            : 'border-gray-50 bg-gray-50 text-gray-400 hover:bg-gray-100'
+                        }`}
+                        title={language === 'ar' ? 'ارتفاع' : 'Trending Up'}
                       >
-                        <span className="font-black text-xl">↑</span>
+                        <span className={`font-black text-xl leading-none inline-block ${trend === 'up' ? 'animate-trend-up text-amber-500' : ''}`}>
+                          ↑
+                        </span>
+                        <span className="text-[9px] sm:text-[10px] font-extrabold mt-1 opacity-80 whitespace-nowrap">
+                          {language === 'ar' ? 'ارتفاع' : 'Rising'}
+                        </span>
                       </button>
+
                       <button 
-                        onClick={() => setTrend('doubleUp')}
-                        className={`p-3 rounded-2xl flex-1 min-w-[60px] border-2 transition-all ${trend === 'doubleUp' ? 'border-red-500 bg-red-50 text-red-600' : 'border-gray-50 bg-gray-50 text-gray-400'}`}
-                        title="Rising Fast"
+                        onClick={() => { setTrend('doubleUp'); triggerSelectionChanged(); }}
+                        className={`p-2.5 sm:p-3 rounded-2xl flex-1 min-w-[60px] border-2 transition-all flex flex-col items-center justify-center cursor-pointer ${
+                          trend === 'doubleUp' 
+                            ? 'border-red-500 bg-red-50 text-red-600 shadow-md shadow-red-500/20 scale-105 ring-2 ring-red-400/30' 
+                            : 'border-gray-50 bg-gray-50 text-gray-400 hover:bg-gray-100'
+                        }`}
+                        title={language === 'ar' ? 'ارتفاع سريع' : 'Rising Fast'}
                       >
-                        <span className="font-black text-xl">↑↑</span>
+                        <span className={`font-black text-xl leading-none inline-block ${trend === 'doubleUp' ? 'animate-trend-double-up text-red-600' : ''}`}>
+                          ↑↑
+                        </span>
+                        <span className="text-[9px] sm:text-[10px] font-extrabold mt-1 opacity-80 whitespace-nowrap">
+                          {language === 'ar' ? 'ارتفاع سريع' : 'Fast Rise'}
+                        </span>
                       </button>
                     </div>
                     {advice && (
@@ -3322,6 +4317,14 @@ export default function App() {
                         className="w-full py-4 px-5 rounded-2xl neumorphic-inset border-none outline-none font-black text-gray-700 text-xl"
                       />
                     </div>
+                    <div className="text-xs text-emerald-700 font-extrabold flex items-center gap-2 bg-emerald-50 p-3 rounded-2xl border border-emerald-100 shadow-sm">
+                      <Bell className="w-4 h-4 text-emerald-500 shrink-0" />
+                      <span>
+                        {language === 'ar' 
+                          ? `⏳ التنبيه المسبق: سيتم إرسال تذكير لطيف قبل 15 دقيقة (الساعة ${get15MinBefore(degludecTime).displayStr})` 
+                          : `⏳ Scheduled Nudge: Gentle reminder 15m prior (at ${get15MinBefore(degludecTime).displayStr})`}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </section>
@@ -3339,61 +4342,69 @@ export default function App() {
                         placeholder={t.searchPlaceholder}
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
-                        className="w-full py-5 pr-12 pl-4 rounded-2xl neumorphic-inset border-none outline-none text-lg font-medium"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            handleUnifiedSearch();
+                          }
+                        }}
+                        className={`w-full py-5 ${isRtl ? 'pr-12 pl-14' : 'pl-12 pr-14'} rounded-2xl neumorphic-inset border-none outline-none text-lg font-medium`}
                       />
                       <Search className={`absolute ${isRtl ? 'right-4' : 'left-4'} top-1/2 -translate-y-1/2 text-gray-400 w-5 h-5`} />
+
+                      {/* Speech to Text Mic Button */}
+                      <button
+                        type="button"
+                        onClick={handleSpeechToSearchQuery}
+                        className={`absolute ${isRtl ? 'left-3' : 'right-3'} top-1/2 -translate-y-1/2 p-2.5 rounded-xl transition-all cursor-pointer ${
+                          isSearchMicListening 
+                            ? 'bg-red-500 text-white animate-pulse shadow-md shadow-red-500/40' 
+                            : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+                        }`}
+                        title={language === 'ar' ? 'التحدث لإدخال نص البحث (مستمر حتى تضغط بحث)' : 'Speak search query (stays active until search)'}
+                      >
+                        <Mic size={18} className={isSearchMicListening ? 'animate-bounce' : ''} />
+                      </button>
                     </div>
 
-                    {/* Unified Super Brain System Button & Manual Entry */}
+                    {/* Clean Search & Manual Entry Controls */}
                     <div className="space-y-3">
-                      <div className="flex flex-col sm:flex-row gap-3">
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
                         <button
+                          type="button"
                           onClick={() => handleUnifiedSearch()}
                           disabled={isUnifiedLoading || !searchQuery.trim()}
-                          style={{
-                            borderWidth: '4.5px',
-                            borderRadius: '22px',
-                            height: '62.9844px',
-                            width: '321.984px',
-                          }}
-                          className="bg-gradient-to-r from-violet-600 via-fuchsia-600 to-indigo-600 text-white flex items-center justify-center gap-3 shadow-xl hover:brightness-110 active:scale-[0.98] transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer relative overflow-hidden group border border-violet-400/20 leading-[46px] text-[13.5px] no-underline not-italic font-bold"
-                          title={language === 'ar' ? 'البحث عن الكربوهيدرات الموحد بالذكاء الاصطناعي الفائق' : 'Super Unified AI Carb Search'}
+                          className="flex-1 h-12 sm:h-14 px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm sm:text-base flex items-center justify-center gap-2.5 shadow-md shadow-emerald-600/20 active:scale-[0.98] transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:outline-none"
+                          title={language === 'ar' ? 'بحث عن الكربوهيدرات' : 'Search Carbs'}
+                          aria-label={language === 'ar' ? 'بحث عن الكربوهيدرات' : 'Search Carbs'}
                         >
                           {isUnifiedLoading ? (
-                            <Loader2 className="w-6 h-6 animate-spin text-white" />
+                            <Loader2 className="w-5 h-5 animate-spin text-white" />
                           ) : (
-                            <Sparkles className="w-6 h-6 animate-pulse text-yellow-300" />
+                            <Search className="w-5 h-5 stroke-[2.5]" />
                           )}
-                          <span className="tracking-wide flex items-center gap-1.5">
+                          <span>
                             {isUnifiedLoading 
-                              ? (language === 'ar' ? 'جاري الفحص الموحد...' : 'Compiling AI Metrics...') 
-                              : (language === 'ar' ? 'الـمـحـرِّك الـمـوحـد الذكي (نظام رئيسي)' : 'Unified Smart Engine (Primary System)')}
-                            {aiCooldown > 0 && (
-                              <span className="px-2 py-0.5 text-[10px] font-black bg-amber-400 text-gray-950 rounded-full shadow-sm animate-pulse">
-                                ⏳ {aiCooldown}s
-                              </span>
-                            )}
+                              ? (language === 'ar' ? 'جاري البحث...' : 'Searching...') 
+                              : (language === 'ar' ? 'بحث' : 'Search')}
                           </span>
-
-                          <span className="absolute top-2 right-3 h-5 px-2 bg-emerald-500/90 text-white text-[9px] font-black uppercase rounded-full flex items-center gap-0.5 shadow-sm">
-                            <span className="h-1.5 w-1.5 bg-white rounded-full animate-ping" />
-                            {language === 'ar' ? 'رئيسي' : 'PRIMARY'}
-                          </span>
+                          {aiCooldown > 0 && (
+                            <span className="px-2 py-0.5 text-[10px] font-black bg-amber-400 text-slate-950 rounded-full shadow-sm">
+                              ⏳ {aiCooldown}s
+                            </span>
+                          )}
                         </button>
 
                         <button 
+                          type="button"
                           onClick={() => {
                             setCustomName(searchQuery);
                             setShowCustomForm(true);
                           }}
-                          style={{
-                            height: '67px',
-                            width: '191.578px',
-                          }}
-                          className="px-6 rounded-3xl bg-emerald-500 text-white flex items-center justify-center gap-2 shadow-lg hover:bg-emerald-600 transition-all active:scale-95 font-bold text-xs sm:text-sm cursor-pointer whitespace-nowrap"
-                          title={language === 'ar' ? 'إضافة طعام جديد' : 'Add New Food'}
+                          className="h-12 sm:h-14 px-5 sm:px-6 rounded-2xl bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 flex items-center justify-center gap-2 shadow-sm font-black text-xs sm:text-sm cursor-pointer active:scale-[0.98] transition-all shrink-0 focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:outline-none"
+                          title={language === 'ar' ? 'إضافة طعام جديد يدوياً' : 'Add Food Manually'}
+                          aria-label={language === 'ar' ? 'إضافة طعام جديد يدوياً' : 'Add Food Manually'}
                         >
-                          <Plus className="w-5 h-5 shrink-0" />
+                          <Plus className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.5] shrink-0" />
                           <span>{language === 'ar' ? 'إضافة يدوي' : 'Add Manual'}</span>
                         </button>
                       </div>
@@ -3457,12 +4468,7 @@ export default function App() {
                             <button
                               key={snack.id}
                               onClick={() => {
-                                addFoodToMeal(snackName, snack.carbs, snack.unit, 100);
-                                setToastMessage(
-                                  language === 'ar' 
-                                    ? `تمت إضافة ${snackName} (${snack.carbs}جم كربوهيدرات)!` 
-                                    : `Added ${snackName} (${snack.carbs}g carbs)!`
-                                );
+                                handlePromptFoodPortion(snackName, snack.carbs, snack.unit, 100);
                               }}
                               className={`shrink-0 snap-start p-3 rounded-2xl border transition-all cursor-pointer hover:scale-105 active:scale-95 shadow-sm hover:shadow-md flex items-center gap-2.5 min-w-[155px] ${snack.bg}`}
                             >
@@ -3503,7 +4509,7 @@ export default function App() {
                           {filteredFoods.map((food, idx) => (
                             <button
                               key={idx}
-                              onClick={() => addFoodToMeal(food.name, food.carbs, food.unit)}
+                              onClick={() => handlePromptFoodPortion(food.name, food.carbs, food.unit)}
                               className="w-full text-right px-5 py-4 rounded-2xl hover:bg-emerald-50 transition-all flex justify-between items-center group border border-transparent hover:border-emerald-100"
                             >
                               <div className="flex items-center gap-4">
@@ -3891,7 +4897,58 @@ export default function App() {
                 </div>
 
                 <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 px-2">
-                  <h2 className="text-2xl font-black text-gray-700">{t.dailyReadings}</h2>
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <h2 className="text-2xl font-black text-gray-700">{t.dailyReadings}</h2>
+                    <button
+                      onClick={() => performCloudSync(true, false)}
+                      disabled={cloudSyncStatus === 'syncing' || !isOnline}
+                      title={
+                        isOnline
+                          ? (language === 'ar' ? 'مزامنة السجلات اليومية مع السحابة' : 'Sync daily readings with cloud database')
+                          : (language === 'ar' ? 'دون اتصال - سيتم المزامنة تلقائياً عند عودة الإنترنت' : 'Offline - local changes will auto-sync when online')
+                      }
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black transition-all duration-300 shadow-sm ${
+                        !isOnline
+                          ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-500 cursor-not-allowed opacity-75'
+                          : cloudSyncStatus === 'syncing'
+                          ? 'bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700/60 shadow-amber-500/20 shadow-md ring-2 ring-amber-400/40 animate-pulse'
+                          : cloudSyncStatus === 'synced'
+                          ? 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer active:scale-95'
+                          : 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800/40 hover:bg-blue-100 dark:hover:bg-blue-900/50 cursor-pointer active:scale-95'
+                      }`}
+                    >
+                      {cloudSyncStatus === 'syncing' ? (
+                        <div className="relative flex items-center justify-center">
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-600 dark:text-amber-300" />
+                          <span className="absolute -top-1 -right-1 flex h-2 w-2">
+                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+                            <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
+                          </span>
+                        </div>
+                      ) : !isOnline ? (
+                        <CloudOff className="w-3.5 h-3.5 text-slate-400" />
+                      ) : (
+                        <div className="relative flex items-center justify-center">
+                          <Cloud className="w-3.5 h-3.5 text-emerald-500" />
+                          <span className="absolute -top-0.5 -right-0.5 inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500"></span>
+                        </div>
+                      )}
+                      <span>
+                        {cloudSyncStatus === 'syncing'
+                          ? (language === 'ar' ? 'جاري المزامنة...' : 'Syncing...')
+                          : !isOnline
+                          ? (language === 'ar' ? 'محفوظ محلياً' : 'Saved Locally')
+                          : cloudSyncStatus === 'synced'
+                          ? (language === 'ar' ? 'متزامن مع السحابة' : 'Cloud Synced')
+                          : (language === 'ar' ? 'مزامنة السحابة' : 'Sync Cloud')}
+                      </span>
+                      {lastCloudSyncTime && isOnline && cloudSyncStatus === 'synced' && (
+                        <span className="text-[10px] opacity-70 border-l border-emerald-300 dark:border-emerald-700 pl-1 ml-0.5">
+                          {new Date(lastCloudSyncTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      )}
+                    </button>
+                  </div>
                   <div className="flex items-center gap-3 w-full sm:w-auto">
                     <div className="relative flex-1 sm:flex-none">
                       <input 
@@ -3945,7 +5002,7 @@ export default function App() {
 
                 {dailyReadings.length > 0 && (
                   <div className="flex flex-wrap gap-2 px-2 mt-2">
-                    {Array.from(new Set(dailyReadings.map(r => r.date))).sort((a: any, b: any) => new Date(b).getTime() - new Date(a).getTime()).map(dateStr => (
+                    {logDates.map(dateStr => (
                       <button
                         key={dateStr}
                         onClick={() => setLogDateFilter(dateStr)}
@@ -3986,7 +5043,26 @@ export default function App() {
                             return r.date === logDateFilter;
                           })
                           .map((reading) => (
-                          <tr key={reading.id} className="border-b border-gray-100 hover:bg-gray-50 transition-colors">
+                          <motion.tr 
+                            key={reading.id} 
+                            initial={{ opacity: 0, scale: 0.96, y: -6 }}
+                            animate={{ 
+                              opacity: 1, 
+                              scale: 1, 
+                              y: 0,
+                              backgroundColor: highlightedReadingId === reading.id ? 'rgba(16, 185, 129, 0.15)' : 'transparent'
+                            }}
+                            transition={{ 
+                              duration: 0.45, 
+                              ease: [0.16, 1, 0.3, 1],
+                              backgroundColor: { duration: highlightedReadingId === reading.id ? 0.2 : 2.2 }
+                            }}
+                            className={`border-b border-gray-100 hover:bg-emerald-50/40 transition-colors ${
+                              highlightedReadingId === reading.id 
+                                ? 'ring-2 ring-emerald-500/70 shadow-md z-10 relative bg-emerald-50/90 font-bold' 
+                                : ''
+                            }`}
+                          >
                             <td className="p-2 border-r border-gray-100 font-bold text-gray-600">
                               <input 
                                 type="date" 
@@ -3995,24 +5071,24 @@ export default function App() {
                                 className="w-full bg-transparent text-center outline-none focus:bg-white focus:shadow-inner rounded py-1"
                               />
                             </td>
-                            {[
+                            {([
                               'beforeBreakfast', 'afterBreakfast2h', 'beforeLunch', 'afterLunch2h',
                               'beforeDinner', 'afterDinner2h', 'beforeBed', 'duringSleep'
-                            ].map((field) => {
+                            ] as const).map((field) => {
                               const extraForCell = reading.extraReadings?.filter(ex => getIntervalKey(ex.time) === field).sort((a,b) => a.time.localeCompare(b.time));
                               return (
                                 <td key={field} className="p-2 border-r border-gray-100 align-top min-w-[100px]">
                                   <input 
                                     type="number" 
-                                    value={reading[field as keyof DailyReading]}
-                                    onChange={(e) => updateDailyReading(reading.id, field as keyof DailyReading, e.target.value)}
+                                    value={reading[field] || ''}
+                                    onChange={(e) => updateDailyReading(reading.id, field, e.target.value)}
                                     className="w-full bg-transparent text-center outline-none focus:bg-white focus:shadow-inner rounded py-1 font-bold text-gray-700"
                                     placeholder="-"
                                   />
                                   {extraForCell && extraForCell.length > 0 && (
                                     <div className="flex flex-col gap-1.5 mt-2 border-t border-gray-100 pt-2">
                                       {extraForCell.map(ex => (
-                                        <div key={ex.id} className="bg-emerald-50 text-emerald-800 text-[10px] rounded-md p-1.5 flex flex-col gap-1 text-left shadow-sm border border-emerald-100/50">
+                                        <motion.div initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.25 }} key={ex.id} className="bg-emerald-50 text-emerald-800 text-[10px] rounded-md p-1.5 flex flex-col gap-1 text-left shadow-sm border border-emerald-100/50">
                                           <div className="flex justify-between items-center">
                                             <span className="font-black bg-emerald-200/50 px-1 rounded text-[9px]">{ex.time}</span>
                                             <button onClick={() => deleteExtraReading(reading.id, ex.id)} className="text-red-400 hover:text-red-600 transition-colors">
@@ -4026,7 +5102,7 @@ export default function App() {
                                             onChange={(e) => updateExtraReading(reading.id, ex.id, e.target.value)}
                                             className="w-full bg-white text-center outline-none focus:shadow-inner rounded py-1 font-black text-gray-700 mt-0.5 border border-transparent focus:border-emerald-200 transition-all"
                                           />
-                                        </div>
+                                        </motion.div>
                                       ))}
                                     </div>
                                   )}
@@ -4050,7 +5126,7 @@ export default function App() {
                                 <Trash2 className="w-4 h-4" />
                               </button>
                             </td>
-                          </tr>
+                          </motion.tr>
                         ))}
                       </tbody>
                     </table>
@@ -4298,18 +5374,6 @@ export default function App() {
             </motion.div>
           )}
 
-          {activeTab === 'devices' && (
-            <motion.div 
-              key="devices"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -20 }}
-              className="space-y-6 pb-24"
-            >
-              <IsensDeviceConnector language={language} onImportReadings={handleImportIsensReadings} />
-            </motion.div>
-          )}
-
           {activeTab === 'hero' && (
             <motion.div 
               key="hero"
@@ -4328,10 +5392,26 @@ export default function App() {
                   </div>
                   <h2 className="text-3xl font-black">{language === 'ar' ? `كلمة لك يا ${userName}` : `A word for you, ${userName}`}</h2>
                   <p className="text-emerald-50 text-xl leading-relaxed italic font-medium">
-                    "{HERO_CONTENT.encouragements[language === 'ar' ? 'ar' : 'en'][Math.floor(Math.random() * HERO_CONTENT.encouragements[language === 'ar' ? 'ar' : 'en'].length)]}"
+                    "{currentQuote}"
                   </p>
                 </div>
               </div>
+
+              {/* Comprehensive Health Overview for the Hero (Apple HealthKit & Google Fit) */}
+              <HeroHealthOverview
+                language={language === 'ar' ? 'ar' : 'en'}
+                heroName={userName}
+                heroWeight={userWeight || 34.5}
+                onOpenConnector={() => setShowGoogleHealthModal(true)}
+              />
+
+              {/* Comprehensive 29 Hero Badges & Achievements Hub */}
+              <AchievementsHub
+                language={language === 'ar' ? 'ar' : 'en'}
+                userName={userName}
+                evalResult={achievementStats}
+                onRefresh={() => setAchievementRefreshNonce(prev => prev + 1)}
+              />
 
               {/* Daily Advices */}
               <section className="space-y-6">
@@ -4375,66 +5455,159 @@ export default function App() {
               </section>
             </motion.div>
           )}
+
+          {/* Secret Code & Request Log History Tab View */}
+          {activeTab === 'secretConsole' && (
+            <motion.div
+              key="secretConsole"
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+              className="space-y-6"
+            >
+              <SecretLogView
+                language={language === 'ar' ? 'ar' : 'en'}
+                userName={userName}
+                onOpenConsoleModal={() => setIsSecretConsoleOpen(true)}
+              />
+            </motion.div>
+          )}
+
+          {/* God Mode & 7 APIs Hub Tab View */}
+          {activeTab === 'godMode' && (
+            <motion.div
+              key="godMode"
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+              className="space-y-6"
+            >
+              <GodModeView
+                language={language === 'ar' ? 'ar' : 'en'}
+                userName={userName}
+                onOpenGodModeModal={() => setIsGodModeModalOpen(true)}
+                onOpenSecretConsole={() => setIsSecretConsoleOpen(true)}
+                godModeEnabled={godModeEnabled}
+                setGodModeEnabled={setGodModeEnabled}
+                bypassRateLimits={bypassRateLimits}
+                setBypassRateLimits={setBypassRateLimits}
+                bypassDoseLimits={bypassDoseLimits}
+                setBypassDoseLimits={setBypassDoseLimits}
+                onInjectGlucoseReading={(val, note) => {
+                  const todayYmd = getLocalYMD();
+                  const newReading: DailyReading = {
+                    id: Date.now().toString(),
+                    date: todayYmd,
+                    beforeBreakfast: val.toString(),
+                    afterBreakfast2h: '',
+                    beforeLunch: '',
+                    afterLunch2h: '',
+                    beforeDinner: '',
+                    afterDinner2h: '',
+                    beforeBed: '',
+                    duringSleep: '',
+                    notes: note || (language === 'ar' ? 'قراءة تجريبية من وضع الإله' : 'God Mode Test Injected Reading')
+                  };
+                  setDailyReadings(prev => [newReading, ...prev]);
+                  showToast(language === 'ar' ? `⚡ تم حقن قراءة السكر (${val} mg/dL) بنجاح!` : `⚡ Injected glucose reading (${val} mg/dL)!`);
+                }}
+                onUnlockAllBadges={() => {
+                  unlockAllAchievementsInStorage();
+                  setAchievementRefreshNonce(prev => prev + 1);
+                  showToast(language === 'ar' ? '🎉 تم فتح جميع الأوسمة والتحديات (٢٩ وسام) بوضع الإله!' : '🎉 All 29 badges & achievements unlocked in God Mode!');
+                }}
+                onTriggerParty={() => {
+                  setShowBirthdayPartyModal(true);
+                }}
+                onTriggerSosTest={() => {
+                  showToast(language === 'ar' ? '🚨 تم اختبار صفارة إنذار الـ SOS وإرسال الإحداثيات التجريبية بنجاح!' : '🚨 SOS siren & GPS test triggered successfully!');
+                }}
+              />
+            </motion.div>
+          )}
         </AnimatePresence>
       </main>
 
       {/* Settings Modal */}
       <AnimatePresence>
         {showSettingsModal && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-6 backdrop-blur-md bg-black/40">
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 backdrop-blur-md bg-black/50">
             <motion.div 
               initial={{ opacity: 0, scale: 0.9, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.9, y: 20 }}
-              className="neumorphic-card w-full max-w-2xl p-8 max-h-[90vh] overflow-y-auto space-y-8"
+              className={`neumorphic-card w-full ${settingsTab === 'logs' || settingsTab === 'godMode' ? 'max-w-4xl' : 'max-w-2xl'} p-6 sm:p-8 max-h-[90vh] overflow-y-auto space-y-6 transition-all duration-300`}
             >
-              <div className="flex justify-between items-center">
-                <h2 className="text-2xl font-black text-gray-800 flex items-center gap-3">
-                  <Settings className="w-7 h-7 text-emerald-600" />
-                  {language === 'ar' ? 'الإعدادات' : 'Settings'}
+              <div className="flex justify-between items-center border-b border-gray-100 dark:border-slate-800 pb-3">
+                <h2 className="text-xl sm:text-2xl font-black text-gray-800 dark:text-gray-100 flex items-center gap-3">
+                  <Settings className="w-6 h-6 sm:w-7 sm:h-7 text-emerald-600" />
+                  {language === 'ar' ? 'الإعدادات وأدوات النظام' : 'Settings & System Tools'}
                 </h2>
-                <button onClick={() => setShowSettingsModal(false)} className="p-2 hover:bg-gray-100 rounded-full transition-colors">
+                <button 
+                  onClick={() => setShowSettingsModal(false)} 
+                  className="p-2 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-full transition-colors cursor-pointer"
+                  title={language === 'ar' ? 'إغلاق' : 'Close'}
+                >
                   <X className="w-6 h-6 text-gray-400" />
                 </button>
               </div>
 
               {/* Settings Tabs */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 p-1.5 bg-gray-100 rounded-2xl mb-4">
+              <div className="flex flex-wrap gap-1.5 p-1.5 bg-gray-100 dark:bg-slate-800/80 rounded-2xl mb-2">
                 <button
                   onClick={() => setSettingsTab('general')}
-                  className={`py-2.5 px-2 rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-wider transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 ${settingsTab === 'general' ? 'bg-white text-emerald-600 shadow-sm font-black' : 'text-gray-500 hover:text-gray-800'}`}
+                  className={`py-2 px-3 rounded-xl text-[11px] sm:text-xs font-black uppercase tracking-wider transition-all duration-200 flex items-center justify-center gap-1.5 cursor-pointer ${settingsTab === 'general' ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 shadow-sm font-black' : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'}`}
                 >
-                  <User className="w-4 h-4" />
-                  <span className="text-center">{language === 'ar' ? 'الملف الطبي' : 'Medical File'}</span>
+                  <User className="w-3.5 h-3.5" />
+                  <span>{language === 'ar' ? 'الملف الطبي' : 'Medical File'}</span>
                 </button>
                 <button
                   onClick={() => setSettingsTab('hotSettings')}
-                  className={`py-2.5 px-2 rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-wider transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 ${settingsTab === 'hotSettings' ? 'bg-white text-emerald-600 shadow-sm font-black' : 'text-gray-500 hover:text-gray-800'}`}
+                  className={`py-2 px-3 rounded-xl text-[11px] sm:text-xs font-black uppercase tracking-wider transition-all duration-200 flex items-center justify-center gap-1.5 cursor-pointer ${settingsTab === 'hotSettings' ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 shadow-sm font-black' : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'}`}
                 >
-                  <Flame className="w-4 h-4" />
-                  <span className="text-center">{language === 'ar' ? 'التحكم السريع' : 'Hot Settings'}</span>
+                  <Flame className="w-3.5 h-3.5" />
+                  <span>{language === 'ar' ? 'التحكم السريع' : 'Hot Settings'}</span>
                 </button>
                 <button
                   onClick={() => setSettingsTab('doctorSettings')}
-                  className={`py-2.5 px-2 rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-wider transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 ${settingsTab === 'doctorSettings' ? 'bg-white text-emerald-600 shadow-sm font-black' : 'text-gray-500 hover:text-gray-800'}`}
+                  className={`py-2 px-3 rounded-xl text-[11px] sm:text-xs font-black uppercase tracking-wider transition-all duration-200 flex items-center justify-center gap-1.5 cursor-pointer ${settingsTab === 'doctorSettings' ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 shadow-sm font-black' : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'}`}
                 >
-                  <LifeBuoy className="w-4 h-4" />
-                  <span className="text-center">{language === 'ar' ? 'خطة الطبيب' : 'Doctor Plan'}</span>
+                  <LifeBuoy className="w-3.5 h-3.5" />
+                  <span>{language === 'ar' ? 'خطة الطبيب' : 'Doctor Plan'}</span>
                 </button>
                 <button
                   onClick={() => setSettingsTab('api')}
-                  className={`py-2.5 px-2 rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-wider transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 ${settingsTab === 'api' ? 'bg-white text-emerald-600 shadow-sm font-black' : 'text-gray-500 hover:text-gray-800'}`}
+                  className={`py-2 px-3 rounded-xl text-[11px] sm:text-xs font-black uppercase tracking-wider transition-all duration-200 flex items-center justify-center gap-1.5 cursor-pointer ${settingsTab === 'api' ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 shadow-sm font-black' : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'}`}
                 >
-                  <Activity className="w-4 h-4" />
-                  <span className="text-center">{language === 'ar' ? 'ربط الـ API' : 'API Keys'}</span>
+                  <Key className="w-3.5 h-3.5" />
+                  <span>{language === 'ar' ? 'ربط الـ API' : 'API Keys'}</span>
                 </button>
                 <button
-                  onClick={() => setSettingsTab('flowMap')}
-                  className={`py-2.5 px-2 rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-wider transition-all duration-300 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 ${settingsTab === 'flowMap' ? 'bg-white text-emerald-600 shadow-sm font-black' : 'text-gray-500 hover:text-gray-800'}`}
+                  onClick={() => setSettingsTab('scanner')}
+                  className={`py-2 px-3 rounded-xl text-[11px] sm:text-xs font-black uppercase tracking-wider transition-all duration-200 flex items-center justify-center gap-1.5 cursor-pointer ${settingsTab === 'scanner' ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 shadow-sm font-black' : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'}`}
                 >
-                  <Cpu className="w-4 h-4" />
-                  <span className="text-center">{language === 'ar' ? 'خارطة التدفق' : 'Flow Map'}</span>
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>{language === 'ar' ? 'فاحص Playwright والأمان 🛡️' : 'Playwright & Security 🛡️'}</span>
                 </button>
+
+                {godModeEnabled && (
+                  <>
+                    <button
+                      onClick={() => setSettingsTab('logs')}
+                      className={`py-2 px-3 rounded-xl text-[11px] sm:text-xs font-black uppercase tracking-wider transition-all duration-200 flex items-center justify-center gap-1.5 cursor-pointer ${settingsTab === 'logs' ? 'bg-violet-600 text-white shadow-md font-mono' : 'text-violet-600 dark:text-violet-400 hover:bg-violet-100/50 dark:hover:bg-violet-950/40'}`}
+                    >
+                      <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>{language === 'ar' ? 'سجل الأكواد 💻' : 'Console Log 💻'}</span>
+                    </button>
+                    <button
+                      onClick={() => setSettingsTab('godMode')}
+                      className={`py-2 px-3 rounded-xl text-[11px] sm:text-xs font-black uppercase tracking-wider transition-all duration-200 flex items-center justify-center gap-1.5 cursor-pointer ${settingsTab === 'godMode' ? 'bg-gradient-to-r from-amber-500 to-purple-600 text-slate-950 shadow-md font-black' : 'text-amber-600 dark:text-amber-400 hover:bg-amber-100/50 dark:hover:bg-amber-950/40'}`}
+                    >
+                      <Zap className="w-3.5 h-3.5 fill-current" />
+                      <span>{language === 'ar' ? 'وضع المطور ⚡' : 'God Mode ⚡'}</span>
+                    </button>
+                  </>
+                )}
               </div>
 
                {settingsTab === 'general' ? (
@@ -4607,32 +5780,53 @@ export default function App() {
                     </div>
                     
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      {emergencyPhones.map((phone, idx) => (
-                        <div key={idx} className="relative group">
+                      {emergencyPhones.length === 0 ? (
+                        <div className="relative group">
                           <input 
                             type="tel" 
-                            value={phone}
+                            value=""
                             onChange={(e) => {
-                              const newPhones = [...emergencyPhones];
-                              newPhones[idx] = e.target.value;
-                              setEmergencyPhones(newPhones);
-                              secureStorage.setItem('hero_emergency_phone', JSON.stringify(newPhones));
+                              if (e.target.value) {
+                                const newPhones = [e.target.value];
+                                setEmergencyPhones(newPhones);
+                                secureStorage.setItem('hero_emergency_phone', JSON.stringify(newPhones));
+                                updateActiveHeroInList({ emergencyPhones: newPhones });
+                              }
                             }}
-                            className="w-full p-4 rounded-2xl neumorphic-inset border-none outline-none text-base font-bold pr-12 text-center text-gray-700"
-                            placeholder="000 000 000"
+                            className="w-full p-4 rounded-2xl neumorphic-inset border-none outline-none text-base font-bold text-center text-gray-700"
+                            placeholder={language === 'ar' ? 'أدخل رقم الطوارئ (مثال: 01012345678)' : 'Enter emergency phone (e.g. 01012345678)'}
                           />
-                          <button 
-                            onClick={() => {
-                              const newPhones = emergencyPhones.filter((_, i) => i !== idx);
-                              setEmergencyPhones(newPhones);
-                              secureStorage.setItem('hero_emergency_phone', JSON.stringify(newPhones));
-                            }}
-                            className="absolute right-3 top-1/2 -translate-y-1/2 p-2 text-red-400 hover:text-red-500 transition-colors bg-white/50 rounded-lg backdrop-blur-sm"
-                          >
-                            <Trash2 size={16} />
-                          </button>
                         </div>
-                      ))}
+                      ) : (
+                        emergencyPhones.map((phone, idx) => (
+                          <div key={idx} className="relative group">
+                            <input 
+                              type="tel" 
+                              value={phone}
+                              onChange={(e) => {
+                                const newPhones = [...emergencyPhones];
+                                newPhones[idx] = e.target.value;
+                                setEmergencyPhones(newPhones);
+                                secureStorage.setItem('hero_emergency_phone', JSON.stringify(newPhones));
+                                updateActiveHeroInList({ emergencyPhones: newPhones });
+                              }}
+                              className="w-full p-4 rounded-2xl neumorphic-inset border-none outline-none text-base font-bold pr-12 text-center text-gray-700"
+                              placeholder="000 000 000"
+                            />
+                            <button 
+                              onClick={() => {
+                                const newPhones = emergencyPhones.filter((_, i) => i !== idx);
+                                setEmergencyPhones(newPhones);
+                                secureStorage.setItem('hero_emergency_phone', JSON.stringify(newPhones));
+                                updateActiveHeroInList({ emergencyPhones: newPhones });
+                              }}
+                              className="absolute right-3 top-1/2 -translate-y-1/2 p-2 text-red-400 hover:text-red-500 transition-colors bg-white/50 rounded-lg backdrop-blur-sm"
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          </div>
+                        ))
+                      )}
                       
                       <button 
                         onClick={() => setEmergencyPhones([...emergencyPhones, ''])}
@@ -4915,6 +6109,59 @@ export default function App() {
                   )}
                 </div>
               </section>
+
+              {/* Developer & System Tools Section in General Settings */}
+              <section className="space-y-4 pt-4 border-t border-gray-100 dark:border-slate-800 text-start" dir={isRtl ? 'rtl' : 'ltr'}>
+                <div className="flex justify-between items-center border-b border-gray-100 dark:border-slate-800 pb-2">
+                  <h3 className="text-sm font-black text-violet-600 dark:text-violet-400 uppercase tracking-widest flex items-center gap-2">
+                    <Cpu className="w-4 h-4" />
+                    {language === 'ar' ? 'أدوات المطور وسجل النظام (Developer & Diagnostics)' : 'Developer Tools & Diagnostics'}
+                  </h3>
+                  <span className="text-[10px] font-mono font-black text-emerald-600 dark:text-emerald-400 bg-emerald-100 dark:bg-emerald-950/80 px-2 py-0.5 rounded-full border border-emerald-300 dark:border-emerald-700">
+                    LIVE
+                  </span>
+                </div>
+                
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Console Log Quick Card */}
+                  <button
+                    type="button"
+                    onClick={() => setSettingsTab('logs')}
+                    className="p-4 rounded-2xl bg-gradient-to-br from-slate-900 via-slate-950 to-violet-950 border border-violet-500/40 hover:border-violet-400 text-white flex items-start gap-3 transition-all cursor-pointer shadow-md text-start group active:scale-[0.98]"
+                  >
+                    <div className="p-2.5 rounded-xl bg-violet-500/20 text-emerald-400 border border-violet-500/30 shrink-0">
+                      <Terminal size={20} className="animate-pulse" />
+                    </div>
+                    <div>
+                      <span className="font-mono font-black text-xs text-violet-200 group-hover:text-white block">
+                        {language === 'ar' ? 'سجل الأكواد والطلبات (Console Log 💻)' : 'Console & Request Log 💻'}
+                      </span>
+                      <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                        {language === 'ar' ? 'فحص حركة الشبكة ونداءات الـ API وسجل الأخطاء' : 'Live network payloads, error console traces and telemetry'}
+                      </p>
+                    </div>
+                  </button>
+
+                  {/* God Mode Quick Card */}
+                  <button
+                    type="button"
+                    onClick={() => setSettingsTab('godMode')}
+                    className="p-4 rounded-2xl bg-gradient-to-br from-slate-900 via-amber-950/40 to-purple-950/40 border border-amber-500/40 hover:border-amber-400 text-white flex items-start gap-3 transition-all cursor-pointer shadow-md text-start group active:scale-[0.98]"
+                  >
+                    <div className="p-2.5 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0">
+                      <Zap size={20} className="fill-amber-300 animate-bounce" />
+                    </div>
+                    <div>
+                      <span className="font-mono font-black text-xs text-amber-200 group-hover:text-white block">
+                        {language === 'ar' ? 'وضع المطور الخارق (God Mode ⚡)' : 'God Mode & 7 APIs Hub ⚡'}
+                      </span>
+                      <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                        {language === 'ar' ? 'فحص اتصالات الـ 7 APIs، تجاوز حدود الأمان وحقن البيانات' : 'Test all 7 APIs, bypass safety rate limits & inject sandbox data'}
+                      </p>
+                    </div>
+                  </button>
+                </div>
+              </section>
             </div>
           ) : settingsTab === 'hotSettings' ? (
             <div className="space-y-6 animate-fadeIn text-start" dir={isRtl ? 'rtl' : 'ltr'}>
@@ -5003,6 +6250,14 @@ export default function App() {
                       onChange={(e) => setDegludecTime(e.target.value)}
                       className="w-full p-3 rounded-2xl bg-gray-50 dark:bg-slate-900 border-none outline-none text-base font-bold text-center text-gray-700 dark:text-gray-200"
                     />
+                    <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1.5 px-1">
+                      <Bell className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      <span>
+                        {language === 'ar' 
+                          ? `التنبيه المسبق قبل 15 دقيقة: ${get15MinBefore(degludecTime).displayStr}` 
+                          : `Gentle 15m pre-injection nudge scheduled at: ${get15MinBefore(degludecTime).displayStr}`}
+                      </span>
+                    </p>
                   </div>
 
                   {/* Notification gap */}
@@ -5235,10 +6490,7 @@ export default function App() {
                 </div>
               </div>
             </div>
-          ) : settingsTab === 'flowMap' ? (
-            <div className="space-y-6 animate-fadeIn">
-              <FlowMap darkMode={darkMode} language={language} />
-            </div>
+
           ) : settingsTab === 'api' ? (
             <div className="space-y-8 animate-fadeIn">
               <div className="p-6 bg-emerald-50 text-emerald-900 rounded-3xl border border-emerald-100 space-y-4">
@@ -5261,6 +6513,157 @@ export default function App() {
                     : 'All AI and API keys are now securely managed via server-side .env and .env.local variables to ensure maximum security. Manual browser-side key entry is no longer supported.'}
                 </div>
               </div>
+
+              {/* Developer Diagnostics Quick Jump Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setSettingsTab('logs')}
+                  className="p-4 rounded-2xl bg-violet-50 dark:bg-violet-950/30 border border-violet-200 dark:border-violet-800 hover:bg-violet-100/60 dark:hover:bg-violet-900/40 text-start transition-all cursor-pointer group"
+                >
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="p-2 rounded-xl bg-violet-600 text-white font-mono shadow-sm">
+                      <Terminal className="w-4 h-4 text-emerald-300" />
+                    </span>
+                    <span className="text-[10px] font-mono font-bold text-violet-600 dark:text-violet-400 uppercase">
+                      {language === 'ar' ? 'عرض السجل ←' : 'Open Console →'}
+                    </span>
+                  </div>
+                  <h4 className="text-xs font-black text-gray-800 dark:text-gray-100">
+                    {language === 'ar' ? 'سجل الأكواد والطلبات (Console Log)' : 'Live Console Log'}
+                  </h4>
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
+                    {language === 'ar' ? 'فحص شبكة مباشر، تتبع استدعاءات الـ API، وسجل الأخطاء' : 'Inspect live payloads, network headers and debug traces'}
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSettingsTab('godMode')}
+                  className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 hover:bg-amber-100/60 dark:hover:bg-amber-900/40 text-start transition-all cursor-pointer group"
+                >
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="p-2 rounded-xl bg-gradient-to-r from-amber-500 to-purple-600 text-slate-950 shadow-sm">
+                      <Zap className="w-4 h-4 fill-slate-950" />
+                    </span>
+                    <span className="text-[10px] font-mono font-bold text-amber-600 dark:text-amber-400 uppercase">
+                      {language === 'ar' ? 'فتح وضع المطور ←' : 'Open God Mode →'}
+                    </span>
+                  </div>
+                  <h4 className="text-xs font-black text-gray-800 dark:text-gray-100">
+                    {language === 'ar' ? 'وضع المطور الخارق (God Mode)' : 'God Mode Hub'}
+                  </h4>
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
+                    {language === 'ar' ? 'فحص الـ 7 APIs، تجاوز الحدود وتوليد بيانات تجريبية' : 'Test 7 APIs, bypass limits and inject test readings'}
+                  </p>
+                </button>
+              </div>
+            </div>
+          ) : settingsTab === 'scanner' ? (
+            <div className="space-y-6 animate-fadeIn text-start" dir={isRtl ? 'rtl' : 'ltr'}>
+              <Suspense fallback={<LazyFallbackScreen message={language === 'ar' ? 'جاري تجهيز فاحص Playwright...' : 'Loading Playwright Audit Hub...'} />}>
+                <PlaywrightAuditScanner language={language === 'ar' ? 'ar' : 'en'} darkMode={darkMode} />
+              </Suspense>
+            </div>
+          ) : settingsTab === 'logs' ? (
+            <div className="space-y-6 animate-fadeIn text-start" dir={isRtl ? 'rtl' : 'ltr'}>
+              <div className="flex items-center justify-between pb-3 border-b border-gray-100 dark:border-slate-800">
+                <div>
+                  <h3 className="text-lg font-black text-gray-900 dark:text-white flex items-center gap-2">
+                    <Terminal className="w-5 h-5 text-emerald-500" />
+                    {language === 'ar' ? 'سجل الأكواد والطلبات السري (Console Log & Network)' : 'Secret Code & Request Console Log'}
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                    {language === 'ar' 
+                      ? 'مراقبة فورية لحزم الشبكة، استدعاءات الـ API، وسجلات الأخطاء والتحذيرات' 
+                      : 'Real-time inspection of network payloads, API calls, error traces and warning logs'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsSecretConsoleOpen(true)}
+                  className="px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs flex items-center gap-1.5 shadow transition-all cursor-pointer shrink-0"
+                >
+                  <Terminal size={13} className="text-emerald-300 animate-pulse" />
+                  <span>{language === 'ar' ? 'نافذة عائمة كاملة' : 'Full Float Window'}</span>
+                </button>
+              </div>
+
+              <Suspense fallback={<LazyFallbackScreen isCompact={true} message={language === 'ar' ? 'جاري تحميل سجل الأكواد...' : 'Loading Secret Logs...'} />}>
+                <SecretLogView
+                  language={language === 'ar' ? 'ar' : 'en'}
+                  userName={userName}
+                  onOpenConsoleModal={() => setIsSecretConsoleOpen(true)}
+                />
+              </Suspense>
+            </div>
+          ) : settingsTab === 'godMode' ? (
+            <div className="space-y-6 animate-fadeIn text-start" dir={isRtl ? 'rtl' : 'ltr'}>
+              <div className="flex items-center justify-between pb-3 border-b border-gray-100 dark:border-slate-800">
+                <div>
+                  <h3 className="text-lg font-black text-gray-900 dark:text-white flex items-center gap-2">
+                    <Zap className="w-5 h-5 text-amber-500 fill-amber-500" />
+                    {language === 'ar' ? 'وضع المطور الخارق ومركز الـ 7 APIs (God Mode Hub)' : 'God Mode & 7 APIs Control Hub'}
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                    {language === 'ar'
+                      ? 'اختبار حي لاتصال الـ 7 APIs، تجاوز حدود الأمان، وحقن قراءات تجريبية'
+                      : 'Live ping for all 7 APIs, safety rate limit bypass & sandbox data injection'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsGodModeModalOpen(true)}
+                  className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-purple-600 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow transition-all cursor-pointer shrink-0 border border-amber-300"
+                >
+                  <Zap size={13} className="fill-slate-950 animate-bounce" />
+                  <span>{language === 'ar' ? 'نافذة الاختبار' : 'Test Modal'}</span>
+                </button>
+              </div>
+
+              <Suspense fallback={<LazyFallbackScreen isCompact={true} message={language === 'ar' ? 'جاري تحميل وضع المطور...' : 'Loading God Mode View...'} />}>
+                <GodModeView
+                  language={language === 'ar' ? 'ar' : 'en'}
+                  userName={userName}
+                  onOpenGodModeModal={() => setIsGodModeModalOpen(true)}
+                  onOpenSecretConsole={() => setIsSecretConsoleOpen(true)}
+                  godModeEnabled={godModeEnabled}
+                  setGodModeEnabled={setGodModeEnabled}
+                  bypassRateLimits={bypassRateLimits}
+                  setBypassRateLimits={setBypassRateLimits}
+                  bypassDoseLimits={bypassDoseLimits}
+                  setBypassDoseLimits={setBypassDoseLimits}
+                onInjectGlucoseReading={(val, note) => {
+                  const todayYmd = getLocalYMD();
+                  const newReading: DailyReading = {
+                    id: Date.now().toString(),
+                    date: todayYmd,
+                    beforeBreakfast: val.toString(),
+                    afterBreakfast2h: '',
+                    beforeLunch: '',
+                    afterLunch2h: '',
+                    beforeDinner: '',
+                    afterDinner2h: '',
+                    beforeBed: '',
+                    duringSleep: '',
+                    notes: note || (language === 'ar' ? 'قراءة تجريبية من وضع الإله' : 'God Mode Test Injected Reading')
+                  };
+                  setDailyReadings(prev => [newReading, ...prev]);
+                  showToast(language === 'ar' ? `⚡ تم حقن قراءة السكر (${val} mg/dL) بنجاح!` : `⚡ Injected glucose reading (${val} mg/dL)!`);
+                }}
+                onUnlockAllBadges={() => {
+                  unlockAllAchievementsInStorage();
+                  setAchievementRefreshNonce(prev => prev + 1);
+                  showToast(language === 'ar' ? '🎉 تم فتح جميع الأوسمة والتحديات (٢٩ وسام) بوضع الإله!' : '🎉 All 29 badges & achievements unlocked in God Mode!');
+                }}
+                onTriggerParty={() => {
+                  setShowBirthdayPartyModal(true);
+                }}
+                onTriggerSosTest={() => {
+                  showToast(language === 'ar' ? '🚨 تم اختبار صفارة إنذار الـ SOS وإرسال الإحداثيات التجريبية بنجاح!' : '🚨 SOS siren & GPS test triggered successfully!');
+                }}
+              />
+              </Suspense>
             </div>
           ) : null}
         </motion.div>
@@ -5336,22 +6739,22 @@ export default function App() {
                     {(() => {
                       const today = getLocalYMD();
                       const todaysReading = dailyReadings.find(r => r.date === today);
-                      return [
-                        { key: 'beforeBreakfast', label: t.mealContexts.beforeBreakfast },
-                        { key: 'afterBreakfast2h', label: t.mealContexts.afterBreakfast },
-                        { key: 'beforeLunch', label: t.mealContexts.beforeLunch },
-                        { key: 'afterLunch2h', label: t.mealContexts.afterLunch },
-                        { key: 'beforeDinner', label: t.mealContexts.beforeDinner },
-                        { key: 'afterDinner2h', label: t.mealContexts.afterDinner },
-                        { key: 'beforeBed', label: t.mealContexts.beforeBed },
-                        { key: 'duringSleep', label: t.mealContexts.duringSleep }
-                      ].filter(item => {
+                      return (([
+                        { key: 'beforeBreakfast' as const, label: t.mealContexts.beforeBreakfast },
+                        { key: 'afterBreakfast2h' as const, label: t.mealContexts.afterBreakfast },
+                        { key: 'beforeLunch' as const, label: t.mealContexts.beforeLunch },
+                        { key: 'afterLunch2h' as const, label: t.mealContexts.afterLunch },
+                        { key: 'beforeDinner' as const, label: t.mealContexts.beforeDinner },
+                        { key: 'afterDinner2h' as const, label: t.mealContexts.afterDinner },
+                        { key: 'beforeBed' as const, label: t.mealContexts.beforeBed },
+                        { key: 'duringSleep' as const, label: t.mealContexts.duringSleep }
+                      ])).filter(item => {
                         if (!todaysReading) return true;
-                        return !todaysReading[item.key as keyof DailyReading];
+                        return !todaysReading[item.key];
                       }).map((item) => (
                         <button
                           key={item.key}
-                          onClick={() => addReadingToLog(item.key as keyof DailyReading)}
+                          onClick={() => addReadingToLog(item.key)}
                           className="w-full py-4 px-6 rounded-2xl neumorphic-flat text-gray-700 font-bold hover:bg-emerald-50 hover:text-emerald-600 transition-all border border-transparent hover:border-emerald-200 active:scale-[0.98]"
                         >
                           {item.label}
@@ -5754,278 +7157,43 @@ export default function App() {
       </AnimatePresence>
 
       {/* Child Growth & Health Assessment Modal */}
-      <AnimatePresence>
-        {showChildHealthModal && (
-          <div className="fixed inset-0 z-[250] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.9, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.9, y: 20 }}
-              className="bg-white dark:bg-slate-900 border border-emerald-500/20 rounded-3xl p-6 sm:p-8 max-w-lg w-full max-h-[90vh] overflow-y-auto space-y-6 shadow-2xl relative"
-            >
-              <button 
-                onClick={() => setShowChildHealthModal(false)}
-                className="absolute top-5 right-5 p-2 rounded-full text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors cursor-pointer"
-              >
-                <X size={20} />
-              </button>
-
-              <div className="flex items-center gap-3">
-                <div className="p-3 bg-gradient-to-tr from-amber-500 to-orange-500 text-white rounded-2xl shadow-md">
-                  <Heart className="w-6 h-6 animate-pulse" />
-                </div>
-                <div>
-                  <h2 className="text-xl font-black text-gray-800 dark:text-gray-100">
-                    {language === 'ar' ? 'سجل فحوصات نمو وصحة الطفل' : 'Child Growth & Organ Health Check'}
-                  </h2>
-                  <p className="text-xs text-amber-600 dark:text-amber-400 font-bold">
-                    {language === 'ar' ? 'متابعة شمولية للأطفال تحت سن 15 سنة' : 'Comprehensive tracking for children under 15'}
-                  </p>
-                </div>
-              </div>
-
-              <div className="p-4 bg-amber-50 dark:bg-amber-950/40 rounded-2xl border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 space-y-1">
-                <p className="font-bold flex items-center gap-1.5">
-                  <Sparkles size={14} className="text-amber-600 dark:text-amber-400" />
-                  {language === 'ar' ? 'لماذا هذه الفحوصات هامة للبطل الصغير؟' : 'Why are these checks essential for young heroes?'}
-                </p>
-                <p className="text-[11px] leading-relaxed text-amber-800 dark:text-amber-300">
-                  {language === 'ar'
-                    ? 'الأطفال المصابون بالسكري يوصى بمتابعة قامة الطول والوزن بانتظام مع طبيب الأطفال، والاطمئنان على سلامة القلب والضغط، وإجراء فحص المعدة والجهاز الهضمي (تحليل السيلياك/حساسية القمح الملازم لمرض السكري النوع الأول).'
-                    : 'Children with diabetes need routine height & weight growth tracking, cardiac/blood pressure safety checks, and stomach/GI evaluations (like celiac screening often associated with Type 1 diabetes).'}
-                </p>
-              </div>
-
-              <div className="space-y-4">
-                {/* Height Input */}
-                <div>
-                  <label className="text-xs font-black text-gray-700 dark:text-gray-300 flex items-center gap-2 mb-2">
-                    <span>📏</span>
-                    <span>{language === 'ar' ? 'قامة الطفل (الطول بالسنتيمتر)' : 'Child Height / Stature (cm)'}</span>
-                  </label>
-                  <input
-                    type="number"
-                    value={childHeight === '' ? '' : childHeight}
-                    onChange={(e) => setChildHeight(e.target.value === '' ? '' : Number(e.target.value))}
-                    placeholder="e.g. 115"
-                    className="w-full py-3.5 px-4 rounded-2xl neumorphic-inset dark:bg-slate-800 border-none outline-none text-base font-bold text-center text-gray-800 dark:text-gray-100"
-                  />
-                  {childHeight !== '' && userWeight !== '' && (
-                    <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold mt-1 text-center">
-                      {language === 'ar' 
-                        ? `مؤشر كتلة الطفل (BMI): ${(Number(userWeight) / ((Number(childHeight) / 100) ** 2)).toFixed(1)} (بناءً على الوزن ${userWeight} كجم)`
-                        : `Child BMI Index: ${(Number(userWeight) / ((Number(childHeight) / 100) ** 2)).toFixed(1)} (based on ${userWeight} kg)`}
-                    </p>
-                  )}
-                </div>
-
-                {/* Heart Status */}
-                <div>
-                  <label className="text-xs font-black text-gray-700 dark:text-gray-300 flex items-center gap-2 mb-2">
-                    <span>🫀</span>
-                    <span>{language === 'ar' ? 'فحص صحة القلب والضغط' : 'Heart & Cardiovascular Status'}</span>
-                  </label>
-                  <div className="grid grid-cols-3 gap-2 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setChildHeartStatus('normal')}
-                      className={`py-2.5 px-2 rounded-xl font-bold border transition-all cursor-pointer ${
-                        childHeartStatus === 'normal'
-                          ? 'bg-emerald-500 text-white border-emerald-500 shadow-sm'
-                          : 'bg-gray-50 dark:bg-slate-800 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-slate-700'
-                      }`}
-                    >
-                      {language === 'ar' ? 'سليم وطبيعي' : 'Normal'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setChildHeartStatus('checked')}
-                      className={`py-2.5 px-2 rounded-xl font-bold border transition-all cursor-pointer ${
-                        childHeartStatus === 'checked'
-                          ? 'bg-blue-500 text-white border-blue-500 shadow-sm'
-                          : 'bg-gray-50 dark:bg-slate-800 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-slate-700'
-                      }`}
-                    >
-                      {language === 'ar' ? 'تم الفحص' : 'Checked'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setChildHeartStatus('pending')}
-                      className={`py-2.5 px-2 rounded-xl font-bold border transition-all cursor-pointer ${
-                        childHeartStatus === 'pending'
-                          ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
-                          : 'bg-gray-50 dark:bg-slate-800 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-slate-700'
-                      }`}
-                    >
-                      {language === 'ar' ? 'مطلوب فحص' : 'Pending'}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Stomach / Celiac Status */}
-                <div>
-                  <label className="text-xs font-black text-gray-700 dark:text-gray-300 flex items-center gap-2 mb-2">
-                    <span>🧪</span>
-                    <span>{language === 'ar' ? 'فحص المعدة وحساسية القمح (السيلياك)' : 'Stomach & Celiac Screening'}</span>
-                  </label>
-                  <div className="grid grid-cols-3 gap-2 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setChildStomachStatus('celiac_tested')}
-                      className={`py-2.5 px-2 rounded-xl font-bold border transition-all cursor-pointer ${
-                        childStomachStatus === 'celiac_tested'
-                          ? 'bg-emerald-500 text-white border-emerald-500 shadow-sm'
-                          : 'bg-gray-50 dark:bg-slate-800 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-slate-700'
-                      }`}
-                    >
-                      {language === 'ar' ? 'تم الفحص (سليم)' : 'Tested (Clear)'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setChildStomachStatus('normal')}
-                      className={`py-2.5 px-2 rounded-xl font-bold border transition-all cursor-pointer ${
-                        childStomachStatus === 'normal'
-                          ? 'bg-blue-500 text-white border-blue-500 shadow-sm'
-                          : 'bg-gray-50 dark:bg-slate-800 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-slate-700'
-                      }`}
-                    >
-                      {language === 'ar' ? 'لا توجد أعراض' : 'No Symptoms'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setChildStomachStatus('pending')}
-                      className={`py-2.5 px-2 rounded-xl font-bold border transition-all cursor-pointer ${
-                        childStomachStatus === 'pending'
-                          ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
-                          : 'bg-gray-50 dark:bg-slate-800 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-slate-700'
-                      }`}
-                    >
-                      {language === 'ar' ? 'مطلوب تحليل' : 'Pending Test'}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Physical Growth & Notes */}
-                <div>
-                  <label className="text-xs font-black text-gray-700 dark:text-gray-300 flex items-center gap-2 mb-2">
-                    <span>🧍</span>
-                    <span>{language === 'ar' ? 'ملاحظات القامة والنمو الجسدي' : 'Physical Growth & Body Notes'}</span>
-                  </label>
-                  <textarea
-                    value={childPhysicalNotes}
-                    onChange={(e) => setChildPhysicalNotes(e.target.value)}
-                    placeholder={language === 'ar' ? 'اكتب أي ملاحظات حول القامة أو النشاط الجسدي والهيكل العظمي...' : 'Notes regarding stature, physical activity, or body posture...'}
-                    className="w-full p-3.5 rounded-2xl neumorphic-inset dark:bg-slate-800 border-none outline-none text-xs font-medium text-gray-800 dark:text-gray-100 min-h-[80px]"
-                  />
-                </div>
-              </div>
-
-              <div className="pt-2 flex gap-3">
-                <button
-                  onClick={saveChildHealthData}
-                  className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-bold text-sm shadow-lg transition-all active:scale-95 cursor-pointer"
-                >
-                  {language === 'ar' ? 'حفظ نتائج فحوصات الطفل' : 'Save Health Assessment'}
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      <ChildHealthModal
+        isOpen={showChildHealthModal}
+        onClose={() => setShowChildHealthModal(false)}
+        language={language}
+        childHeight={childHeight}
+        setChildHeight={setChildHeight}
+        childHeartStatus={childHeartStatus}
+        setChildHeartStatus={setChildHeartStatus}
+        childStomachStatus={childStomachStatus}
+        setChildStomachStatus={setChildStomachStatus}
+        childPhysicalNotes={childPhysicalNotes}
+        setChildPhysicalNotes={setChildPhysicalNotes}
+        userWeight={userWeight}
+        onSave={saveChildHealthData}
+      />
 
       {/* Daily Insulin Limit Goal Configuration Modal */}
-      <AnimatePresence>
-        {showInsulinGoalModal && (
-          <div className="fixed inset-0 z-[250] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.9, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.9, y: 20 }}
-              className="bg-white dark:bg-slate-900 border border-emerald-500/20 rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl relative space-y-6"
-            >
-              <button 
-                onClick={() => setShowInsulinGoalModal(false)}
-                className="absolute top-5 right-5 p-2 rounded-full text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors cursor-pointer"
-              >
-                <X size={20} />
-              </button>
-
-              <div className="flex items-center gap-3">
-                <div className="p-3 bg-emerald-500 text-white rounded-2xl shadow-md">
-                  <Target className="w-6 h-6" />
-                </div>
-                <div>
-                  <h2 className="text-xl font-black text-gray-800 dark:text-gray-100">
-                    {language === 'ar' ? 'تخصيص الحد الأقصى للأنسولين' : 'Custom Daily Insulin Limit'}
-                  </h2>
-                  <p className="text-xs text-gray-400 font-bold">
-                    {language === 'ar' ? 'تحديد حد الجرعة اليومية القصوى للبطل بوحدات الأنسولين' : 'Set custom max daily insulin dose limit in units'}
-                  </p>
-                </div>
-              </div>
-
-              <div className="space-y-4">
-                <div>
-                  <label className="text-xs font-black text-gray-700 dark:text-gray-300 block mb-2">
-                    {language === 'ar' ? 'الجرعة القصوى اليومية (وحدات أنسولين)' : 'Daily Max Insulin Limit (Units)'}
-                  </label>
-                  <input
-                    type="number"
-                    value={tempMaxDoseInput}
-                    onChange={(e) => setTempMaxDoseInput(e.target.value === '' ? '' : Number(e.target.value))}
-                    placeholder="40"
-                    className="w-full py-4 px-4 rounded-2xl neumorphic-inset dark:bg-slate-800 border-none outline-none text-2xl font-black text-center text-emerald-600 dark:text-emerald-400"
-                  />
-                </div>
-
-                {/* Quick Preset Buttons */}
-                <div>
-                  <label className="text-[11px] font-bold text-gray-400 uppercase tracking-wider block mb-2">
-                    {language === 'ar' ? 'وحدات شائعة للجرعات اليومية:' : 'Common Unit Presets:'}
-                  </label>
-                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-                    {[20, 30, 40, 50, 60, 80].map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setTempMaxDoseInput(preset)}
-                        className={`py-2 px-1 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                          tempMaxDoseInput === preset
-                            ? 'bg-emerald-500 text-white border-emerald-500 shadow-md'
-                            : 'bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-gray-200 border-gray-200 dark:border-slate-700 hover:bg-emerald-50'
-                        }`}
-                      >
-                        {preset}U
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="pt-2 flex gap-3">
-                <button
-                  onClick={() => {
-                    if (tempMaxDoseInput !== '' && tempMaxDoseInput > 0) {
-                      const val = Number(tempMaxDoseInput);
-                      setMaxDailyDose(val);
-                      secureStorage.setItem('hero_max_dose', val.toString());
-                      setToastMessage(
-                        language === 'ar'
-                          ? `تم تحديث الجرعة اليومية القصوى إلى ${val} وحدة أنسولين!`
-                          : `Max daily insulin limit updated to ${val} units!`
-                      );
-                      setShowInsulinGoalModal(false);
-                    }
-                  }}
-                  className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-bold text-sm shadow-lg transition-all active:scale-95 cursor-pointer"
-                >
-                  {language === 'ar' ? 'حفظ الحد الأقصى للجرعة' : 'Save Insulin Limit'}
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      <InsulinGoalModal
+        isOpen={showInsulinGoalModal}
+        onClose={() => setShowInsulinGoalModal(false)}
+        language={language}
+        tempMaxDoseInput={tempMaxDoseInput}
+        setTempMaxDoseInput={setTempMaxDoseInput}
+        onSave={() => {
+          if (tempMaxDoseInput !== '' && tempMaxDoseInput > 0) {
+            const val = Number(tempMaxDoseInput);
+            setMaxDailyDose(val);
+            secureStorage.setItem('hero_max_dose', val.toString());
+            setToastMessage(
+              language === 'ar'
+                ? `تم تحديث الجرعة اليومية القصوى إلى ${val} وحدة أنسولين!`
+                : `Max daily insulin limit updated to ${val} units!`
+            );
+            setShowInsulinGoalModal(false);
+          }
+        }}
+      />
 
       {/* Secret Code Log Console Modal */}
       <SecretLogConsole
@@ -6033,6 +7201,45 @@ export default function App() {
         onClose={() => setIsSecretConsoleOpen(false)}
         userName={userName}
         language={language}
+      />
+
+      {/* God Mode & 7 API Test Modal */}
+      <GodModeTestModal
+        isOpen={isGodModeModalOpen}
+        onClose={() => setIsGodModeModalOpen(false)}
+        language={language}
+        userName={userName}
+        godModeEnabled={godModeEnabled}
+        setGodModeEnabled={setGodModeEnabled}
+        bypassRateLimits={bypassRateLimits}
+        setBypassRateLimits={setBypassRateLimits}
+        bypassDoseLimits={bypassDoseLimits}
+        setBypassDoseLimits={setBypassDoseLimits}
+        onInjectGlucoseReading={(val, note) => {
+          const todayYmd = getLocalYMD();
+          const newReading: DailyReading = {
+            id: Date.now().toString(),
+            date: todayYmd,
+            beforeBreakfast: val.toString(),
+            afterBreakfast2h: '',
+            beforeLunch: '',
+            afterLunch2h: '',
+            beforeDinner: '',
+            afterDinner2h: '',
+            beforeBed: '',
+            duringSleep: '',
+            notes: note || 'God Mode Test Injected Reading'
+          };
+          setDailyReadings(prev => [newReading, ...prev]);
+        }}
+        onUnlockAllBadges={() => {
+          unlockAllAchievementsInStorage();
+          setAchievementRefreshNonce(prev => prev + 1);
+          showToast(language === 'ar' ? '🎉 تم فتح جميع الأوسمة والتحديات (٢٩ وسام) بوضع الإله!' : '🎉 All 29 badges & achievements unlocked in God Mode!');
+        }}
+        onTriggerParty={() => {
+          setShowBirthdayPartyModal(true);
+        }}
       />
 
       {/* Monthly HbA1c Check Modal */}
@@ -6150,16 +7357,29 @@ export default function App() {
 
               {/* Scrollable Sidebar Body */}
               <div className="flex-1 overflow-y-auto p-6 space-y-8">
-                {/* Profile Card Section */}
+                {/* Profile Card Section & Family Hero Selector */}
                 <div className="p-4 rounded-3xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800/80 space-y-3">
                   <div className="flex items-center gap-3">
-                    <div className="w-12 h-12 rounded-2xl bg-emerald-100 dark:bg-slate-800 border border-white dark:border-slate-700 shadow-sm overflow-hidden flex items-center justify-center shrink-0">
+                    <div 
+                      onClick={() => {
+                        setIsSidebarOpen(false);
+                        setShowHeroSwitcherModal(true);
+                      }}
+                      className="w-12 h-12 rounded-2xl bg-emerald-100 dark:bg-slate-800 border border-white dark:border-slate-700 shadow-sm overflow-hidden flex items-center justify-center shrink-0 cursor-pointer hover:scale-105 transition-all relative"
+                      title={language === 'ar' ? 'تبديل ملف البطل' : 'Switch Hero Profile'}
+                    >
                       {userImage ? (
                         <img src={userImage} alt="Avatar" className="w-full h-full object-cover" />
                       ) : (
                         <User className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
                       )}
+                      {heroesList.length > 1 && (
+                        <div className="absolute bottom-0 right-0 bg-emerald-500 text-white p-0.5 rounded-full border border-white">
+                          <Users size={10} />
+                        </div>
+                      )}
                     </div>
+
                     <div className="space-y-1 flex-1 min-w-0">
                       <div className="flex items-center gap-1.5">
                         <input
@@ -6170,34 +7390,115 @@ export default function App() {
                             setUserName(val);
                             secureStorage.setItem('hero_name', val);
                           }}
-                          placeholder={language === 'ar' ? 'اكتب اسمك (مثال test)' : 'Enter name (e.g. test)'}
+                          placeholder={language === 'ar' ? 'اسم البطل' : 'Hero name'}
                           className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1 text-xs font-black text-gray-800 dark:text-gray-100 outline-none focus:border-emerald-500 transition-all"
                         />
                       </div>
-                      <div className="flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400 font-bold">
-                        <div className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-red-400'}`} />
-                        <span>{isOnline ? (language === 'ar' ? 'متصل بالشبكة' : 'Online Mode') : (language === 'ar' ? 'وضع دون اتصال' : 'Offline Mode')}</span>
+                      <div className="flex items-center justify-between text-[11px] text-gray-500 dark:text-gray-400 font-bold">
+                        <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <div className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-red-400'}`} />
+                            <span>{isOnline ? (language === 'ar' ? 'متصل' : 'Online') : (language === 'ar' ? 'دون اتصال' : 'Offline')}</span>
+                          </div>
+                          {isOnline && (
+                            <button
+                              onClick={() => performCloudSync(true, false)}
+                              title={language === 'ar' ? 'مزامنة السجلات السحابية' : 'Sync cloud records'}
+                              className="text-[10px] text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer"
+                            >
+                              <Cloud size={11} className={cloudSyncStatus === 'syncing' ? 'animate-spin' : ''} />
+                              <span>{cloudSyncStatus === 'syncing' ? (language === 'ar' ? 'مزامنة...' : 'Syncing...') : (language === 'ar' ? 'سحابي' : 'Cloud')}</span>
+                            </button>
+                          )}
+                        </div>
+                        {heroesList.length > 1 && (
+                          <span className="text-emerald-600 dark:text-emerald-400 font-black">
+                            {isRtl ? `${heroesList.length} أبطال` : `${heroesList.length} Heroes`}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
 
-                  {isSecretConsoleUnlocked && (
-                    <div className="p-2.5 bg-violet-950/60 border border-violet-700/60 rounded-2xl text-violet-200 text-xs font-mono flex items-center justify-between gap-2 shadow-inner">
-                      <div className="flex items-center gap-2">
-                        <Terminal size={15} className="text-emerald-400 animate-pulse shrink-0" />
-                        <span className="font-bold text-[11px] text-violet-200">{language === 'ar' ? 'تم تفعيل سجل الكود والطلبات' : 'Secret Code Console Active'}</span>
+                  {/* Switch Hero / Add New Hero Row */}
+                  <div className="flex items-center gap-2 pt-1 border-t border-gray-100 dark:border-slate-800">
+                    <button
+                      onClick={() => {
+                        setIsSidebarOpen(false);
+                        setShowHeroSwitcherModal(true);
+                      }}
+                      className="flex-1 py-2 px-3 rounded-xl bg-slate-200/70 dark:bg-slate-700/80 hover:bg-slate-300 dark:hover:bg-slate-600 text-gray-800 dark:text-gray-100 text-xs font-black flex items-center justify-between transition-all cursor-pointer"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <Users size={14} className="text-emerald-500" />
+                        <span>{language === 'ar' ? 'تبديل البطل' : 'Switch Hero'}</span>
                       </div>
-                      <button
-                        onClick={() => {
-                          setIsSecretConsoleOpen(true);
-                          setIsSidebarOpen(false);
-                        }}
-                        className="px-2.5 py-1 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-[10px] transition-all cursor-pointer shrink-0 shadow"
-                      >
-                        {language === 'ar' ? 'فتح السجل' : 'Open Logs'}
-                      </button>
+                      <ChevronDown size={14} className="text-gray-400" />
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        setIsSidebarOpen(false);
+                        handleAddNewHero();
+                      }}
+                      className="p-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold transition-all cursor-pointer shadow-sm shrink-0"
+                      title={language === 'ar' ? 'إضافة بطل جديد (+)' : 'Add new hero (+)'}
+                    >
+                      <Plus size={16} />
+                    </button>
+                  </div>
+
+                  {/* Quick Active Status for Dev & Logs in Menu Drawer */}
+                  <div className="p-2.5 bg-gradient-to-r from-violet-950/70 via-slate-900 to-indigo-950/70 border border-violet-700/50 rounded-2xl text-violet-200 text-xs font-mono flex items-center justify-between gap-2 shadow-inner">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-center -space-x-1 shrink-0">
+                        <div className="w-6 h-6 rounded-lg bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 flex items-center justify-center">
+                          <Terminal size={12} className="animate-pulse" />
+                        </div>
+                        <div className="w-6 h-6 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center justify-center">
+                          <Zap size={12} className="animate-bounce" />
+                        </div>
+                      </div>
+                      <div className="truncate">
+                        <span className="font-bold text-[11px] text-violet-200 block truncate">
+                          {language === 'ar' ? 'أدوات المطور وسجل النظام' : 'Dev Power Hub & Secret Logs'}
+                        </span>
+                        <span className="text-[9px] text-emerald-400 block font-mono">
+                          {language === 'ar' ? 'سجل الأكواد + وضع الإله (7 APIs)' : 'Secret Logs + God Mode (7 APIs)'}
+                        </span>
+                      </div>
                     </div>
-                  )}
+                    {godModeEnabled && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveTab('secretConsole');
+                            setIsSecretConsoleOpen(true);
+                            setIsSidebarOpen(false);
+                          }}
+                          className="px-2 py-1 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-[10px] transition-all cursor-pointer shadow flex items-center gap-1"
+                          title={language === 'ar' ? 'فتح سجل الأكواد' : 'Secret Logs'}
+                        >
+                          <Terminal size={10} />
+                          <span>{language === 'ar' ? 'السجل' : 'Logs'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveTab('godMode');
+                            setIsGodModeModalOpen(true);
+                            setIsSidebarOpen(false);
+                          }}
+                          className="px-2 py-1 rounded-xl bg-gradient-to-r from-amber-500 to-purple-600 text-slate-950 font-black text-[10px] transition-all cursor-pointer shadow border border-amber-300 flex items-center gap-1"
+                          title={language === 'ar' ? 'فتح وضع المطور الخارق' : 'God Mode'}
+                        >
+                          <Zap size={10} className="fill-slate-950" />
+                          <span>{language === 'ar' ? 'المطور ⚡' : 'Dev ⚡'}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {/* App Views / Tabs List */}
@@ -6210,18 +7511,39 @@ export default function App() {
                       { id: 'sugarStory', label: t.sugarStory, icon: BookOpen },
                       { id: 'calculator', label: t.calculator, icon: Calculator },
                       { id: 'log', label: t.log, icon: HistoryIcon },
-                      { id: 'devices', label: language === 'ar' ? 'الأجهزة' : 'Devices', icon: Activity },
                       { id: 'emergency', label: t.emergencyTab, icon: AlertTriangle },
                       { id: 'hero', label: t.heroCorner, icon: Trophy },
-                      ...(isSecretConsoleUnlocked ? [{ id: 'secretConsole', label: language === 'ar' ? 'سجل الأكواد والطلبات السري' : 'Secret Code & Request Logs', icon: Terminal, isSecret: true }] : [])
+                      ...(godModeEnabled ? [
+                        { 
+                          id: 'secretConsole', 
+                          label: language === 'ar' ? 'سجل الأكواد والطلبات السري 💻' : 'Secret Code & Request Logs 💻', 
+                          icon: Terminal, 
+                          isSecret: true,
+                          badge: language === 'ar' ? 'سجل' : 'LOGS'
+                        },
+                        { 
+                          id: 'godMode', 
+                          label: language === 'ar' ? 'وضع المطور الخارق (God Mode ⚡)' : 'God Mode & 7 APIs Hub ⚡', 
+                          icon: Zap, 
+                          isGodMode: true,
+                          badge: language === 'ar' ? 'مطور ⚡' : 'DEV ⚡'
+                        },
+                      ] : [])
                     ].map((tab) => {
                       const isTabActive = activeTab === tab.id;
+                      const isSecret = (tab as any).isSecret;
+                      const isGodMode = (tab as any).isGodMode;
                       return (
                         <button
                           key={tab.id}
                           onClick={() => {
-                            if ((tab as any).isSecret) {
+                            if (isSecret) {
+                              setActiveTab('secretConsole');
                               setIsSecretConsoleOpen(true);
+                              setIsSidebarOpen(false);
+                            } else if (isGodMode) {
+                              setActiveTab('godMode');
+                              setIsGodModeModalOpen(true);
                               setIsSidebarOpen(false);
                             } else {
                               setActiveTab(tab.id);
@@ -6229,30 +7551,121 @@ export default function App() {
                             }
                           }}
                           className={`w-full flex items-center gap-3.5 px-4 py-3.5 rounded-2xl transition-all duration-200 cursor-pointer ${
-                            (tab as any).isSecret
-                              ? 'bg-gradient-to-r from-violet-950/80 via-slate-900 to-indigo-950/80 text-violet-300 border border-violet-500/50 font-black font-mono text-start shadow-md'
+                            isSecret
+                              ? isTabActive
+                                ? 'bg-gradient-to-r from-violet-950 via-slate-900 to-indigo-950 text-violet-200 border border-violet-400 font-black font-mono text-start shadow-lg ring-2 ring-violet-500/30'
+                                : 'bg-gradient-to-r from-violet-950/80 via-slate-900 to-indigo-950/80 text-violet-300 hover:border-violet-400 border border-violet-500/50 font-black font-mono text-start shadow-md'
+                              : isGodMode
+                              ? isTabActive
+                                ? 'bg-gradient-to-r from-amber-950/90 via-slate-900 to-purple-950/90 text-amber-200 border border-amber-400 font-black text-start shadow-lg ring-2 ring-amber-500/30'
+                                : 'bg-gradient-to-r from-amber-950/70 via-slate-900 to-purple-950/70 text-amber-300 hover:border-amber-400 border border-amber-500/50 font-black text-start shadow-md'
                               : isTabActive
                               ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold border border-emerald-500/15 text-start'
                               : 'text-gray-600 dark:text-gray-300 hover:bg-slate-50 dark:hover:bg-slate-800/40 border border-transparent text-start'
                           }`}
                         >
                           <tab.icon className={`w-5 h-5 shrink-0 ${
-                            (tab as any).isSecret
+                            isSecret
                               ? 'text-emerald-400 animate-pulse'
+                              : isGodMode
+                              ? 'text-amber-400 animate-bounce'
                               : isTabActive
                               ? 'text-emerald-500 dark:text-emerald-400 scale-110'
                               : 'text-gray-400 dark:text-gray-500'
                           }`} />
                           <span className="text-sm font-black tracking-tight leading-none">{tab.label}</span>
-                          {(tab as any).isSecret && (
-                            <span className="ml-auto px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] uppercase font-bold border border-emerald-500/30">TEST</span>
+                          {(tab as any).badge && (
+                            <span className={`ml-auto px-1.5 py-0.5 rounded text-[9px] uppercase font-bold border ${
+                              isSecret 
+                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30 font-mono' 
+                                : 'bg-amber-500/20 text-amber-300 border-amber-500/30 font-mono'
+                            }`}>
+                              {(tab as any).badge}
+                            </span>
                           )}
-                          {!((tab as any).isSecret) && isTabActive && (
+                          {!isSecret && !isGodMode && isTabActive && (
                             <span className={`${isRtl ? 'mr-auto' : 'ml-auto'} w-2 h-2 rounded-full bg-emerald-500 dark:bg-emerald-400`} />
                           )}
                         </button>
                       );
                     })}
+                  </div>
+                </div>
+
+                {/* Dedicated Developer & God Mode Hub Section in Menu Drawer */}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between px-1">
+                    <h4 className="text-[11px] font-black text-violet-600 dark:text-violet-400 uppercase tracking-widest flex items-center gap-1.5">
+                      <Cpu className="w-3.5 h-3.5" />
+                      {language === 'ar' ? 'أدوات المطور وسجل النظام ⚡' : 'Developer & Power Hub ⚡'}
+                    </h4>
+                    <span className="text-[9px] font-black font-mono bg-violet-100 dark:bg-violet-950/80 text-violet-700 dark:text-violet-300 px-2 py-0.5 rounded-full border border-violet-200 dark:border-violet-800">
+                      ONLINE
+                    </span>
+                  </div>
+
+                  <div className="space-y-2">
+                    {/* Secret Log Console Button */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('secretConsole');
+                        setIsSecretConsoleOpen(true);
+                        setIsSidebarOpen(false);
+                      }}
+                      className="w-full p-3.5 rounded-2xl bg-gradient-to-r from-slate-900 via-slate-950 to-violet-950 text-white border border-violet-500/40 hover:border-violet-400 shadow-md hover:shadow-violet-500/20 transition-all text-start group cursor-pointer flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="p-2.5 rounded-xl bg-violet-500/20 text-emerald-400 border border-violet-500/30 shrink-0">
+                          <Terminal size={18} className="animate-pulse" />
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-black text-xs text-violet-200 group-hover:text-white transition-colors">
+                              {language === 'ar' ? 'سجل الأكواد والطلبات السري' : 'Secret Code & Request Log'}
+                            </span>
+                            <span className="text-[9px] font-mono font-bold text-emerald-400 bg-emerald-950/80 px-1.5 py-0.5 rounded border border-emerald-500/30">
+                              LIVE
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                            {language === 'ar' ? 'مراقبة فورية للشبكة وطلبات الـ API، سجل الأخطاء والتحذيرات' : 'Live network inspector, API calls, error traces & payload debugging'}
+                          </p>
+                        </div>
+                      </div>
+                      <ChevronRight className={`w-4 h-4 text-violet-400 ${isRtl ? 'rotate-180 mr-auto' : 'ml-auto'} shrink-0`} />
+                    </button>
+
+                    {/* God Mode Hub Button */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('godMode');
+                        setIsGodModeModalOpen(true);
+                        setIsSidebarOpen(false);
+                      }}
+                      className="w-full p-3.5 rounded-2xl bg-gradient-to-r from-slate-900 via-amber-950/40 to-purple-950/40 text-white border border-amber-500/40 hover:border-amber-400 shadow-md hover:shadow-amber-500/20 transition-all text-start group cursor-pointer flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="p-2.5 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0">
+                          <Zap size={18} className="animate-bounce fill-amber-300" />
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-black text-xs text-amber-200 group-hover:text-white transition-colors">
+                              {language === 'ar' ? 'وضع المطور الخارق (God Mode)' : 'God Mode & 7 APIs Hub'}
+                            </span>
+                            <span className="text-[9px] font-mono font-bold text-amber-300 bg-amber-950/80 px-1.5 py-0.5 rounded border border-amber-500/30">
+                              7 APIs ⚡
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                            {language === 'ar' ? 'فحص اتصالات الـ 7 APIs، تجاوز حدود الأمان، وحقن البيانات التجريبية' : 'Test all 7 APIs, bypass safety rate limits & inject sandbox test data'}
+                          </p>
+                        </div>
+                      </div>
+                      <ChevronRight className={`w-4 h-4 text-amber-400 ${isRtl ? 'rotate-180 mr-auto' : 'ml-auto'} shrink-0`} />
+                    </button>
                   </div>
                 </div>
 
@@ -6290,7 +7703,7 @@ export default function App() {
                     >
                       <Heart className="w-5 h-5 text-teal-500 shrink-0 animate-pulse" />
                       <span className="text-sm font-black tracking-tight leading-none">
-                        {language === 'ar' ? 'ربط Google Health API 🟢' : 'Google Health API Connect 🟢'}
+                        {language === 'ar' ? 'ربط Apple HealthKit و Google Fit 🍏🟢' : 'Apple HealthKit & Google Fit Sync 🍏🟢'}
                       </span>
                       <ChevronRight className={`w-4 h-4 text-teal-400 ${isRtl ? 'rotate-180 mr-auto' : 'ml-auto'}`} />
                     </button>
@@ -6299,6 +7712,8 @@ export default function App() {
                       { id: 'hotSettings', label: language === 'ar' ? 'التحكم السريع والحدود' : 'Hot Settings', icon: Flame },
                       { id: 'doctorSettings', label: language === 'ar' ? 'تعديل خطة الطبيب' : 'Doctor Plan', icon: LifeBuoy },
                       { id: 'api', label: language === 'ar' ? 'مفاتيح الربط والـ API' : 'API Keys', icon: Key },
+                      { id: 'logs', label: language === 'ar' ? 'سجل الأكواد والطلبات (Console Log 💻)' : 'Console Logs & Requests 💻', icon: Terminal },
+                      { id: 'godMode', label: language === 'ar' ? 'وضع المطور الخارق (God Mode ⚡)' : 'God Mode & 7 APIs Hub ⚡', icon: Zap },
                     ].map((opt) => (
                       <button
                         key={opt.id}
@@ -6383,25 +7798,45 @@ export default function App() {
           <motion.div 
             initial={{ y: 100 }}
             animate={{ y: 0 }}
-            className="bg-emerald-600 dark:bg-slate-900 text-white rounded-[40px] p-6 sm:p-8 shadow-2xl flex items-center justify-between relative overflow-hidden border border-white/10 dark:border-emerald-500/20"
+            className="bg-emerald-600 dark:bg-slate-900 text-white rounded-[40px] p-5 sm:p-7 shadow-2xl flex items-center justify-between gap-3 relative overflow-hidden border border-white/10 dark:border-emerald-500/20"
           >
             <div className="absolute top-0 right-0 w-40 h-40 bg-white/10 rounded-full -mr-20 -mt-20 blur-3xl" />
             
-            <div className="flex flex-col gap-1 relative z-10">
+            <div className="flex flex-col gap-1 relative z-10 shrink-0">
               <span className="text-emerald-100 text-xs sm:text-sm font-bold uppercase tracking-wider">{t.totalCarbs}</span>
               <div className="flex items-baseline gap-1">
-                <span className="text-3xl sm:text-4xl font-black">{totalCarbs}</span>
-                <span className="text-emerald-200 text-sm font-bold">{t.grams}</span>
+                <span className="text-2xl sm:text-4xl font-black">{totalCarbs}</span>
+                <span className="text-emerald-200 text-xs sm:text-sm font-bold">{t.grams}</span>
               </div>
             </div>
 
-            <div className="h-16 w-px bg-white/20 mx-4" />
+            {/* Celebratory Check-In Button ("The Dopamine Bloom") */}
+            <div className="flex flex-col items-center gap-1 relative z-10 mx-auto">
+              <DopamineCheckInButton
+                isCompleted={isDoseChecked}
+                onToggle={(completed) => {
+                  setIsDoseChecked(completed);
+                  if (completed) {
+                    showToast(
+                      language === 'ar'
+                        ? `🎉 بطل السكر! تم تأكيد وتسجيل جرعة ${insulinDose} وحدة!`
+                        : `🎉 Hero! Confirmed and logged ${insulinDose} units!`
+                    );
+                  }
+                }}
+                size="lg"
+                ariaLabel={language === 'ar' ? 'تأكيد تسجيل جرعة الأنسولين' : 'Confirm insulin dose'}
+              />
+              <span className="text-[10px] text-emerald-100 font-bold uppercase tracking-wider">
+                {isDoseChecked ? (language === 'ar' ? 'تم الأخذ ✨' : 'Logged ✨') : (language === 'ar' ? 'تأكيد الجرعة' : 'Check-In')}
+              </span>
+            </div>
 
-            <div className="flex flex-col items-end gap-1 relative z-10">
+            <div className="flex flex-col items-end gap-1 relative z-10 shrink-0">
               <span className="text-emerald-100 text-xs sm:text-sm font-bold uppercase tracking-wider">{t.insulinDose}</span>
-              <div className="flex items-baseline gap-2">
-                <span className="text-4xl sm:text-5xl font-black">{insulinDose}</span>
-                <span className="text-emerald-200 text-sm font-black">{t.units}</span>
+              <div className="flex items-baseline gap-1 sm:gap-2">
+                <span className="text-3xl sm:text-5xl font-black">{insulinDose}</span>
+                <span className="text-emerald-200 text-xs sm:text-sm font-black">{t.units}</span>
               </div>
             </div>
           </motion.div>
@@ -6438,30 +7873,77 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Hero Voice Assistant Modal */}
-      <HeroVoiceAssistant
-        isOpen={showVoiceAssistantModal}
-        onClose={() => setShowVoiceAssistantModal(false)}
+      {/* Family Hero Switcher Modal */}
+      <Suspense fallback={<LazyFallbackScreen isCompact={true} />}>
+        <HeroSwitcherModal
+          isOpen={showHeroSwitcherModal}
+          onClose={() => setShowHeroSwitcherModal(false)}
+          heroes={heroesList}
+          activeHeroId={activeHeroId}
+          onSelectHero={handleSelectHeroProfile}
+          onAddNewHero={handleAddNewHero}
+          onDeleteHero={handleDeleteHeroProfile}
+          language={language === 'ar' ? 'ar' : 'en'}
+        />
+      </Suspense>
+
+      {/* Hero Birthday Party Celebration Modal */}
+      <Suspense fallback={<LazyFallbackScreen isCompact={true} />}>
+        <BirthdayPartyModal
+          isOpen={showBirthdayPartyModal}
+          onClose={() => setShowBirthdayPartyModal(false)}
+          heroName={userName || (language === 'ar' ? 'البطل' : 'Hero')}
+          heroAge={Number(userAge) || 0}
+          gender={userGender}
+          language={language === 'ar' ? 'ar' : 'en'}
+        />
+      </Suspense>
+
+      {/* Food Portion Selection Modal ("كم ستأكل؟") */}
+      <FoodPortionModal
+        isOpen={isPortionModalOpen}
+        food={portionModalFood}
         language={language === 'ar' ? 'ar' : 'en'}
-        activeMeal={meal}
-        mealRatios={{
-          breakfast: breakfastIc,
-          lunch: lunchIc,
-          dinner: dinnerIc,
-          snack: snackIc
+        isRtl={isRtl}
+        icRatio={currentMealIc}
+        onClose={() => {
+          setIsPortionModalOpen(false);
+          setPortionModalFood(null);
         }}
-        onLogMealItems={handleLogVoiceMealItems}
+        onConfirm={handleConfirmPortion}
       />
 
-      {/* Google Health Connect SDK Modal */}
-      <GoogleHealthConnectorModal
-        isOpen={showGoogleHealthModal}
-        onClose={() => setShowGoogleHealthModal(false)}
-        language={language === 'ar' ? 'ar' : 'en'}
-        currentGlucoseReadings={history.map(h => ({ value: h.carbs, timestamp: Date.now(), type: h.meal }))}
-        currentInsulinDoses={[{ dose: Number(insulinDose) || 0, timestamp: Date.now(), type: 'rapid' }]}
-        onSyncReceived={handleGoogleHealthSync}
-      />
+      {/* Hero Voice Assistant Modal */}
+      <Suspense fallback={null}>
+        <HeroVoiceAssistant
+          isOpen={showVoiceAssistantModal}
+          onClose={() => setShowVoiceAssistantModal(false)}
+          onOpen={() => setShowVoiceAssistantModal(true)}
+          language={language === 'ar' ? 'ar' : 'en'}
+          activeMeal={meal}
+          mealRatios={{
+            breakfast: breakfastIc,
+            lunch: lunchIc,
+            dinner: dinnerIc,
+            snack: snackIc
+          }}
+          onLogMealItems={handleLogVoiceMealItems}
+        />
+      </Suspense>
+
+      {/* Apple HealthKit & Google Fit Unified Sync Modal */}
+      <Suspense fallback={null}>
+        <UnifiedHealthConnectorModal
+          isOpen={showGoogleHealthModal}
+          onClose={() => setShowGoogleHealthModal(false)}
+          language={language === 'ar' ? 'ar' : 'en'}
+          heroName={userName}
+          heroWeight={userWeight || 34.5}
+          onSyncCompleted={() => {
+            // Trigger any needed updates
+          }}
+        />
+      </Suspense>
 
       {/* Hidden offscreen container for high-quality PDF/Photo exporting */}
       <div className="absolute left-[-9999px] top-[-9999px] overflow-hidden" aria-hidden="true">
@@ -6541,12 +8023,12 @@ export default function App() {
               
               const values: number[] = [];
               filteredData.forEach(r => {
-                [
+                ([
                   'beforeBreakfast', 'afterBreakfast2h', 'beforeLunch', 'afterLunch2h',
                   'beforeDinner', 'afterDinner2h', 'beforeBed', 'duringSleep'
-                ].forEach(field => {
-                  if (r[field as keyof DailyReading]) {
-                    const val = Number(r[field as keyof DailyReading]);
+                ] as const).forEach(field => {
+                  if (r[field]) {
+                    const val = Number(r[field]);
                     if (!isNaN(val) && val > 0) values.push(val);
                   }
                 });
@@ -6619,14 +8101,14 @@ export default function App() {
                     <td className="p-3 border-r font-black" style={{ borderColor: darkMode ? '#334155' : '#f1f5f9', color: darkMode ? '#cbd5e1' : '#475569' }}>
                       {reading.date}
                     </td>
-                    {[
+                    {([
                       'beforeBreakfast', 'afterBreakfast2h', 'beforeLunch', 'afterLunch2h',
                       'beforeDinner', 'afterDinner2h', 'beforeBed', 'duringSleep'
-                    ].map((field) => {
-                      const val = reading[field as keyof DailyReading];
+                    ] as const).map((field) => {
+                      const displayVal = reading[field];
                       return (
                         <td key={field} className="p-3 border-r font-bold" style={{ borderColor: darkMode ? '#334155' : '#f1f5f9', color: darkMode ? '#ffffff' : '#1e293b' }}>
-                          {val || '-'}
+                          {displayVal || '-'}
                         </td>
                       );
                     })}

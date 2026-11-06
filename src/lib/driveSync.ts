@@ -1,15 +1,25 @@
-import { initializeApp } from 'firebase/app';
+import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, signInWithPopup, GoogleAuthProvider, User } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { encryptData, decryptData } from './encryption';
 
-export const app = initializeApp(firebaseConfig);
+export const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
 export const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();
 provider.addScope('https://www.googleapis.com/auth/drive.file');
 
 let cachedAccessToken: string | null = null;
+
+export const getFirebaseInfo = () => {
+  const currentDomain = typeof window !== 'undefined' ? window.location.hostname : 'unknown';
+  return {
+    projectId: firebaseConfig.projectId,
+    authDomain: firebaseConfig.authDomain,
+    currentDomain,
+    isLocalhost: currentDomain === 'localhost' || currentDomain === '127.0.0.1'
+  };
+};
 
 export const googleSignIn = async (): Promise<{ user: User; accessToken: string } | null> => {
   try {
@@ -23,8 +33,8 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
   } catch (error: any) {
     console.error('Sign in error:', error);
     if (error?.code === 'auth/unauthorized-domain' || error?.message?.includes('unauthorized-domain')) {
-      const currentDomain = typeof window !== 'undefined' ? window.location.hostname : 'current domain';
-      const err = new Error(`unauthorized-domain: [Firebase Auth Error] Domain unauthorized (${currentDomain}).`);
+      const { currentDomain, projectId, authDomain } = getFirebaseInfo();
+      const err = new Error(`unauthorized-domain: Firebase Auth domain unauthorized (${currentDomain}). Project ID: ${projectId}, Auth Domain: ${authDomain}`);
       (err as any).code = 'auth/unauthorized-domain';
       throw err;
     }

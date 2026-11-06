@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { secretLogger, LogEntry } from '../lib/secretLogger';
+import { sendEncryptedApiCall } from '../lib/secureApi';
 import { Terminal, Bug, Play, Trash2, Copy, Download, RefreshCw, Check, X, Search, Filter, ShieldAlert, ArrowUpRight, ChevronDown, ChevronUp } from 'lucide-react';
 
 interface SecretLogConsoleProps {
@@ -104,9 +105,9 @@ export const SecretLogConsole: React.FC<SecretLogConsoleProps> = ({
   };
 
   const triggerTestFetch = async () => {
-    console.log('⚡ [Secret Console Test] Sending sample API fetch request...');
+    console.log('⚡ [Secret Console Test] Sending sample API request through Encrypted Tunnel...');
     try {
-      await fetch('https://jsonplaceholder.typicode.com/posts/1');
+      await sendEncryptedApiCall('HEALTH');
     } catch (err) {
       console.error('⚡ [Secret Console Test] Fetch failed:', err);
     }

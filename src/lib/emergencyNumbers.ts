@@ -1,3 +1,5 @@
+import { sendEncryptedApiCall } from './secureApi';
+
 export const getEmergencyNumberByCountry = (countryCode: string): string => {
   const codes: Record<string, string> = {
     'US': '911',
@@ -37,21 +39,9 @@ export const fetchEmergencyNumber = async (): Promise<string> => {
   }
 
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 2500);
-
-    // Using GeoJS for IP to location (free, no API key required)
-    const response = await fetch('https://get.geojs.io/v1/ip/geo.json', {
-      signal: controller.signal,
-    }).catch(() => null);
-
-    clearTimeout(timeoutId);
-
-    if (response && response.ok) {
-      const data = await response.json().catch(() => null);
-      if (data && data.country_code) {
-        return getEmergencyNumberByCountry(data.country_code);
-      }
+    const data = await sendEncryptedApiCall<{ country_code?: string }>('GEO_IP');
+    if (data && data.country_code) {
+      return getEmergencyNumberByCountry(data.country_code);
     }
   } catch (error) {
     // Silent fallback
