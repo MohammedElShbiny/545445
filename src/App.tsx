@@ -350,6 +350,7 @@ export default function App() {
   const [heroesList, setHeroesList] = useState<HeroProfile[]>([]);
   const [activeHeroId, setActiveHeroIdState] = useState<string | null>(null);
   const [showHeroSwitcherModal, setShowHeroSwitcherModal] = useState(false);
+  const returnToHeroIdRef = useRef<string | null>(null);
 
   // User State
   const [userName, setUserName] = useState('');
@@ -3053,6 +3054,8 @@ export default function App() {
   ]);
 
   const handleAddNewHero = () => {
+    const previousHeroId = activeHeroId || getActiveHeroId() || heroesList[0]?.id || null;
+    returnToHeroIdRef.current = previousHeroId;
     if (activeHeroId) {
       updateActiveHeroInList();
     }
@@ -3124,7 +3127,7 @@ export default function App() {
     );
   };
 
-  const handleSelectHeroProfile = (targetHeroId: string) => {
+  const handleSelectHeroProfile = (targetHeroId: string, options?: { isExitReturn?: boolean }) => {
     if (targetHeroId === activeHeroId) {
       setShowHeroSwitcherModal(false);
       return;
@@ -3216,35 +3219,41 @@ export default function App() {
     setShowHeroSwitcherModal(false);
     setAchievementRefreshNonce((prev) => prev + 1);
 
-    setToastMessage(
-      language === 'ar'
-        ? `✨ تم التبديل بنجاح إلى ملف البطل: ${targetHero.name}!`
-        : `✨ Switched successfully to Hero profile: ${targetHero.name}!`
-    );
+    if (!options?.isExitReturn) {
+      setToastMessage(
+        language === 'ar'
+          ? `✨ تم التبديل بنجاح إلى ملف البطل: ${targetHero.name}!`
+          : `✨ Switched successfully to Hero profile: ${targetHero.name}!`
+      );
+    }
+  };
+
+  const handleExitAddHero = () => {
+    const latestHeroes = heroesList.length > 0 ? heroesList : getStoredHeroes();
+    if (latestHeroes.length === 0) return;
+
+    const targetHero =
+      latestHeroes.find(h => h.id === returnToHeroIdRef.current) ||
+      latestHeroes.find(h => h.id === getActiveHeroId()) ||
+      latestHeroes[0];
+
+    returnToHeroIdRef.current = null;
+    if (targetHero) {
+      handleSelectHeroProfile(targetHero.id, { isExitReturn: true });
+      setToastMessage(
+        language === 'ar'
+          ? `تم الرجوع إلى حساب البطل: ${targetHero.name}`
+          : `Returned to hero account: ${targetHero.name}`
+      );
+    }
   };
 
   const handleDeleteHeroProfile = (targetHeroId: string) => {
-    if (heroesList.length <= 1) {
-      alert(
-        language === 'ar'
-          ? 'لا يمكن حذف البطل الوحيد في العائلة. يجب إبقاء بطل واحد على الأقل.'
-          : 'Cannot delete the only hero profile in the family. At least one hero must remain.'
-      );
-      return;
-    }
-
-    const confirmed = window.confirm(
-      language === 'ar'
-        ? 'هل أنت متأكد من حذف ملف هذا البطل وكافة سجلاته المعملية والوجبات الخاصة به؟'
-        : 'Are you sure you want to delete this hero profile and all their records & meals?'
-    );
-
-    if (!confirmed) return;
-
     resetAchievementsInStorage(targetHeroId);
     secureStorage.removeItem(`hero_achievements_celebrated_ids_v1_${targetHeroId}`);
     secureStorage.removeItem(`hero_achievements_celebrated_ids_v2_${targetHeroId}`);
     delete prevUnlockedByHeroRef.current[targetHeroId];
+    bootBaselinedHeroRef.current.delete(targetHeroId);
     secureStorage.removeItem(`hero_readings_${targetHeroId}`);
     secureStorage.removeItem(`hero_auto_backups_${targetHeroId}`);
 
@@ -3252,9 +3261,76 @@ export default function App() {
     setHeroesList(updatedList);
     saveStoredHeroes(updatedList);
 
-    if (activeHeroId === targetHeroId) {
+    if (updatedList.length === 0) {
+      clearLegacyFlatHeroKeys();
+      secureStorage.removeItem('family_active_hero_id');
+      secureStorage.removeItem('hero_active_id');
+      secureStorage.removeItem('hero_onboarded');
+      secureStorage.removeItem('hero_name');
+      secureStorage.removeItem('hero_child_name');
+      secureStorage.removeItem('hero_age');
+      secureStorage.removeItem('hero_gender');
+      secureStorage.removeItem('hero_weight');
+      secureStorage.removeItem('hero_image');
+      secureStorage.removeItem('hero_birth_year');
+      secureStorage.removeItem('hero_birth_month');
+      secureStorage.removeItem('hero_birth_day');
+      secureStorage.setItem('hero_test_account_added_v1', 'true');
+
+      returnToHeroIdRef.current = null;
+      setActiveHeroIdState(null);
+      setUserName('');
+      setUserAge('');
+      setUserGender('male');
+      setUserWeight('');
+      setUserImage(null);
+      setBirthYear('');
+      setBirthMonth('');
+      setBirthDay('');
+      setLastCelebratedYear(undefined);
+      setMaxDailyDose('');
+      setDegludecTime('22:00');
+      setDiabetesStartDate('');
+      setEmergencyPhones([]);
+      setAllergies('');
+      setChildHeight('');
+      setChildHeartStatus('pending');
+      setChildStomachStatus('pending');
+      setChildPhysicalNotes('');
+      setHistory([]);
+      setDailyReadings([]);
+      setUserFoods([]);
+      setAutoBackups([]);
+      setHeroAchievementFlags({});
+      setCelebrationQueue([]);
+      setCurrentMealItems([]);
+      prevReadingsLengthRef.current = 0;
+      wasInitiallyOnboardedRef.current = false;
+      setGodModeEnabled(false);
+      setBypassRateLimits(false);
+      setBypassDoseLimits(false);
+      setIsGodModeModalOpen(false);
+      setIsSecretConsoleOpen(false);
+      setShowHeroSwitcherModal(false);
+      setIsOnboarded(false);
+
+      setToastMessage(
+        language === 'ar'
+          ? 'تم حذف الحساب بنجاح. يمكنك البدء بإنشاء بطل جديد الآن.'
+          : 'Account deleted. You can set up a new hero account now.'
+      );
+      return;
+    }
+
+    if (activeHeroId === targetHeroId || returnToHeroIdRef.current === targetHeroId) {
       const remaining = updatedList[0];
-      handleSelectHeroProfile(remaining.id);
+      returnToHeroIdRef.current = remaining.id;
+      handleSelectHeroProfile(remaining.id, { isExitReturn: true });
+      setToastMessage(
+        language === 'ar'
+          ? `تم حذف الحساب والانتقال إلى: ${remaining.name}`
+          : `Account deleted. Switched to: ${remaining.name}`
+      );
     } else {
       setToastMessage(
         language === 'ar' ? 'تم حذف ملف البطل بنجاح.' : 'Hero profile deleted successfully.'
@@ -3360,6 +3436,7 @@ export default function App() {
       if (userWeight !== '') secureStorage.setItem('hero_weight', userWeight.toString());
       if (userImage) secureStorage.setItem('hero_image', userImage);
       
+      returnToHeroIdRef.current = null;
       setIsOnboarded(true);
       setActiveTab('hero');
       secureStorage.setItem('hero_onboarded', 'true');
@@ -4087,13 +4164,33 @@ export default function App() {
   }, [language, showToast]);
 
   if (!isOnboarded) {
+    const hasExistingAccount = heroesList.length > 0;
     return (
       <main id="main-content" tabIndex={-1} className="min-h-[100dvh] bg-[#f0f2f5] flex items-center justify-center p-6 font-sans outline-none" dir={isRtl ? "rtl" : "ltr"}>
         <motion.div 
           initial={{ opacity: 0, scale: 0.9 }}
           animate={{ opacity: 1, scale: 1 }}
-          className="neumorphic-card w-full max-w-md p-8 text-center space-y-8"
+          className="neumorphic-card w-full max-w-md p-8 text-center space-y-8 relative"
         >
+          {hasExistingAccount && (
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-gray-200/70">
+              <span className="inline-flex items-center gap-1.5 text-xs font-black text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-full border border-emerald-200/80">
+                <UserPlus size={14} />
+                <span>{language === 'ar' ? 'إضافة بطل جديد' : 'Add New Account'}</span>
+              </span>
+              <button
+                type="button"
+                onClick={handleExitAddHero}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-red-50 text-gray-700 hover:text-red-600 border border-gray-200 hover:border-red-200 text-xs font-black shadow-sm transition-all active:scale-95 cursor-pointer"
+                title={language === 'ar' ? 'الخروج من شاشة الإضافة والعودة لحسابك' : 'Exit this screen and return to your account'}
+                aria-label={language === 'ar' ? 'خروج من شاشة إضافة الحساب' : 'Exit add account screen'}
+              >
+                <X size={15} />
+                <span>{language === 'ar' ? 'خروج' : 'Exit'}</span>
+              </button>
+            </div>
+          )}
+
           <div className="space-y-3">
             <h1 className="text-3xl font-black text-emerald-700">{t.onboardingTitle}</h1>
             <p className="text-gray-600 font-medium">{t.onboardingDesc}</p>
@@ -4445,6 +4542,17 @@ export default function App() {
                 <Download className={`w-5 h-5 text-blue-500 ${isDriveSyncing ? 'animate-pulse' : ''}`} />
                 {language === 'ar' ? 'استعادة من درايف' : 'Load from Google Drive'}
               </button>
+
+              {hasExistingAccount && (
+                <button
+                  type="button"
+                  onClick={handleExitAddHero}
+                  className="w-full py-3.5 rounded-2xl font-bold text-sm bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center gap-2 transition-all cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                  <span>{language === 'ar' ? 'خروج من شاشة الإضافة والعودة لحسابي' : 'Exit Screen & Return to Account'}</span>
+                </button>
+              )}
             </div>
           </div>
         </motion.div>

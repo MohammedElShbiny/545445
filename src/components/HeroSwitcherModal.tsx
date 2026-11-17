@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Users, 
@@ -6,11 +6,9 @@ import {
   CheckCircle2, 
   X, 
   Trash2, 
-  HeartHandshake, 
   Sparkles,
-  Trophy,
   ChevronRight,
-  ShieldAlert
+  AlertTriangle
 } from 'lucide-react';
 import { HeroProfile } from '../lib/heroProfiles';
 
@@ -35,9 +33,18 @@ export const HeroSwitcherModal: React.FC<HeroSwitcherModalProps> = ({
   onDeleteHero,
   language
 }) => {
+  const [confirmDeleteHero, setConfirmDeleteHero] = useState<HeroProfile | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setConfirmDeleteHero(null);
+    }
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const isRtl = language === 'ar';
+  const isDeletingLastHero = heroes.length <= 1;
 
   return (
     <AnimatePresence>
@@ -68,8 +75,10 @@ export const HeroSwitcherModal: React.FC<HeroSwitcherModalProps> = ({
             </div>
 
             <button
+              type="button"
               onClick={onClose}
               className="p-2 text-slate-400 hover:text-white rounded-xl hover:bg-slate-800 transition-colors cursor-pointer"
+              aria-label={isRtl ? 'إغلاق' : 'Close'}
             >
               <X size={20} />
             </button>
@@ -92,6 +101,7 @@ export const HeroSwitcherModal: React.FC<HeroSwitcherModalProps> = ({
                     whileHover={{ scale: 1.01 }}
                     whileTap={{ scale: 0.98 }}
                     onClick={() => {
+                      if (confirmDeleteHero) return;
                       if (!isActive) {
                         onSelectHero(hero.id);
                       }
@@ -159,18 +169,19 @@ export const HeroSwitcherModal: React.FC<HeroSwitcherModalProps> = ({
                         </div>
                       )}
 
-                      {heroes.length > 1 && (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteHero(hero.id);
-                          }}
-                          className="p-2 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-xl transition-all cursor-pointer"
-                          title={isRtl ? 'حذف هذا الملف' : 'Delete this profile'}
-                        >
-                          <Trash2 size={16} />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setConfirmDeleteHero(hero);
+                        }}
+                        className="p-2.5 text-slate-400 hover:text-red-400 hover:bg-red-500/15 active:scale-95 rounded-xl transition-all cursor-pointer relative z-10"
+                        title={isRtl ? 'حذف هذا الحساب' : 'Delete this account'}
+                        aria-label={isRtl ? `حذف حساب ${hero.name}` : `Delete account ${hero.name}`}
+                      >
+                        <Trash2 size={17} />
+                      </button>
                     </div>
                   </motion.div>
                 );
@@ -179,7 +190,9 @@ export const HeroSwitcherModal: React.FC<HeroSwitcherModalProps> = ({
 
             {/* Add New Hero Button */}
             <button
+              type="button"
               onClick={() => {
+                setConfirmDeleteHero(null);
                 onAddNewHero();
                 onClose();
               }}
@@ -201,6 +214,65 @@ export const HeroSwitcherModal: React.FC<HeroSwitcherModalProps> = ({
               </span>
             </p>
           </div>
+
+          {/* In-Modal Delete Confirmation Dialog */}
+          {confirmDeleteHero && (
+            <div
+              className="absolute inset-0 z-30 bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-5"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <motion.div
+                initial={{ opacity: 0, scale: 0.92, y: 10 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                className="bg-slate-900 border border-red-500/40 rounded-3xl p-5 w-full max-w-sm shadow-2xl space-y-4 text-center"
+              >
+                <div className="w-14 h-14 mx-auto rounded-2xl bg-red-500/15 border border-red-500/30 flex items-center justify-center text-red-400">
+                  <AlertTriangle size={28} />
+                </div>
+
+                <div className="space-y-1.5">
+                  <h4 className="font-black text-base text-white">
+                    {isRtl ? 'تأكيد حذف الحساب' : 'Confirm Account Deletion'}
+                  </h4>
+                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200">
+                    <span>{confirmDeleteHero.gender === 'male' ? '👦' : '👧'}</span>
+                    <span className="truncate max-w-[180px]">{confirmDeleteHero.name}</span>
+                  </div>
+                  <p className="text-xs text-slate-300 leading-relaxed pt-1">
+                    {isDeletingLastHero
+                      ? (isRtl
+                          ? 'هذا هو الحساب الوحيد المسجل حالياً. تأكيد الحذف سيمسح كافة السجلات والوجبات ويعيدك لشاشة البداية كأول مرة.'
+                          : 'This is your only saved account. Confirming will erase all records and return the app to the first-time setup screen.')
+                      : (isRtl
+                          ? `هل أنت متأكد من حذف حساب "${confirmDeleteHero.name}"؟ سيتم مسح جميع قراءات السكر والوجبات والأوسمة الخاصة به نهائياً.`
+                          : `Are you sure you want to delete "${confirmDeleteHero.name}"? All glucose logs, meals, ratios, and achievements for this hero will be permanently removed.`)}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteHero(null)}
+                    className="py-3 px-4 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs transition-colors cursor-pointer"
+                  >
+                    {isRtl ? 'إلغاء' : 'Cancel'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetId = confirmDeleteHero.id;
+                      setConfirmDeleteHero(null);
+                      onDeleteHero(targetId);
+                    }}
+                    className="py-3 px-4 rounded-2xl bg-red-600 hover:bg-red-500 text-white font-black text-xs shadow-lg shadow-red-600/25 flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                  >
+                    <Trash2 size={14} />
+                    <span>{isRtl ? 'تأكيد الحذف' : 'Confirm Delete'}</span>
+                  </button>
+                </div>
+              </motion.div>
+            </div>
+          )}
         </motion.div>
       </div>
     </AnimatePresence>
