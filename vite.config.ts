@@ -4,33 +4,73 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const cdnBase = process.env.VITE_CDN_BASE_URL;
   return {
-    base: './',
+    base: cdnBase ? (cdnBase.endsWith('/') ? cdnBase : `${cdnBase}/`) : './',
     plugins: [react(), tailwindcss()],
-    define: {
-      'process.env.GEMINI_API_KEY': JSON.stringify(process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || ''),
-      'process.env.VITE_GEMINI_API_KEY': JSON.stringify(process.env.VITE_GEMINI_API_KEY || process.env.GEMINI_API_KEY || ''),
-    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
+      dedupe: [
+        'react',
+        'react-dom',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'react-is',
+      ],
+    },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'react-is',
+        'recharts',
+        'motion/react',
+        'lucide-react',
+        'react-leaflet',
+        'leaflet',
+        '@react-oauth/google',
+        'firebase/app',
+        'firebase/auth',
+        'firebase/firestore',
+      ],
     },
     build: {
       target: 'es2020',
       minify: 'esbuild',
-      cssMinify: true,
+      cssMinify: 'esbuild',
       cssCodeSplit: true,
-      chunkSizeWarningLimit: 1000,
+      sourcemap: false,
+      modulePreload: {
+        polyfill: false,
+      },
+      chunkSizeWarningLimit: 900,
       reportCompressedSize: false,
       esbuild: {
+        legalComments: 'none',
         drop: process.env.NODE_ENV === 'production' ? ['console', 'debugger'] : [],
       },
       rollupOptions: {
         output: {
           manualChunks(id) {
             if (id.includes('node_modules')) {
-              if (id.includes('react') || id.includes('react-dom') || id.includes('scheduler')) {
+              if (id.includes('leaflet') || id.includes('react-leaflet')) {
+                return 'vendor-maps';
+              }
+              if (id.includes('recharts') || id.includes('d3-')) {
+                return 'vendor-charts';
+              }
+              if (id.includes('@react-oauth') || id.includes('@google/genai')) {
+                return 'vendor-ai';
+              }
+              if (
+                id.includes('react-dom') ||
+                /node_modules\/(react|react-is|scheduler|use-sync-external-store)\//.test(id)
+              ) {
                 return 'vendor-react';
               }
               if (id.includes('lucide-react')) {
@@ -42,17 +82,11 @@ export default defineConfig(() => {
               if (id.includes('@capacitor')) {
                 return 'vendor-capacitor';
               }
-              if (id.includes('@google/genai') || id.includes('@react-oauth')) {
-                return 'vendor-ai';
+              if (id.includes('xlsx')) {
+                return 'vendor-xlsx';
               }
-              if (id.includes('leaflet') || id.includes('react-leaflet')) {
-                return 'vendor-maps';
-              }
-              if (id.includes('recharts') || id.includes('d3-')) {
-                return 'vendor-charts';
-              }
-              if (id.includes('jspdf') || id.includes('html2canvas') || id.includes('xlsx')) {
-                return 'vendor-export';
+              if (id.includes('jspdf') || id.includes('html2canvas')) {
+                return 'vendor-pdf';
               }
               if (id.includes('date-fns')) {
                 return 'vendor-date';

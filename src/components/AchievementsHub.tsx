@@ -1,5 +1,5 @@
-import React, { useState, useMemo } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useState, useMemo, memo } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   Trophy,
   Medal,
@@ -36,19 +36,28 @@ import {
   Gem,
   Info,
   X,
-  Volume2
+  Volume2,
+  Map as MapIcon,
+  Clock,
+  RotateCcw,
+  CalendarCheck,
+  FileBadge,
+  FileText,
+  Sparkle
 } from 'lucide-react';
 import { 
   Achievement, 
   ACHIEVEMENTS_LIST, 
   AchievementEvaluationResult 
 } from '../lib/achievements';
+import { playAchievementSound } from '../lib/achievementSound';
 
 interface AchievementsHubProps {
   language: 'ar' | 'en';
   userName: string;
   evalResult: AchievementEvaluationResult;
   onRefresh?: () => void;
+  onPreviewCelebration?: (badge: Achievement) => void;
 }
 
 // Map string icon names to Lucide icons
@@ -59,12 +68,17 @@ const ICON_MAP: Record<string, React.ElementType> = {
   Cookie,
   UtensilsCrossed,
   Sparkles,
+  Sparkle,
   Mic,
   Sunrise,
   Compass,
+  Map: MapIcon,
   Moon,
   Flame,
   ArrowLeftRight,
+  Clock,
+  RotateCcw,
+  CalendarCheck,
   ShieldCheck,
   TrendingUp,
   CalendarDays,
@@ -73,6 +87,8 @@ const ICON_MAP: Record<string, React.ElementType> = {
   Activity,
   PhoneCall,
   ShieldAlert,
+  FileBadge,
+  FileText,
   FileSpreadsheet,
   Ruler,
   Stethoscope,
@@ -145,35 +161,11 @@ const CATEGORIES = [
   { id: 'mastery', labelAr: 'البطولة والالتزام', labelEn: 'Mastery' }
 ];
 
-// Play a gentle uplifting sound using Web Audio API
-function playChime() {
-  try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const notes = [523.25, 659.25, 783.99, 1046.5]; // C5, E5, G5, C6
-    notes.forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.08);
-      gain.gain.setValueAtTime(0, ctx.currentTime + idx * 0.08);
-      gain.gain.linearRampToValueAtTime(0.15, ctx.currentTime + idx * 0.08 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.08 + 0.35);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(ctx.currentTime + idx * 0.08);
-      osc.stop(ctx.currentTime + idx * 0.08 + 0.36);
-    });
-  } catch (err) {
-    console.debug('Audio chime skipped:', err);
-  }
-}
-
-export const AchievementsHub: React.FC<AchievementsHubProps> = ({
+export const AchievementsHub: React.FC<AchievementsHubProps> = memo(({
   language,
   userName,
-  evalResult
+  evalResult,
+  onPreviewCelebration
 }) => {
   const isAr = language === 'ar';
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -194,7 +186,7 @@ export const AchievementsHub: React.FC<AchievementsHubProps> = ({
   const handleOpenBadge = (badge: Achievement) => {
     setActiveModalBadge(badge);
     if (unlocked[badge.id]) {
-      playChime();
+      playAchievementSound(badge.tier);
     }
   };
 
@@ -508,14 +500,30 @@ export const AchievementsHub: React.FC<AchievementsHubProps> = ({
               </div>
 
               {unlocked[activeModalBadge.id] && (
-                <button
-                  type="button"
-                  onClick={() => playChime()}
-                  className="w-full py-3 rounded-2xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 font-bold text-xs flex items-center justify-center gap-2 border border-emerald-500/20 cursor-pointer"
-                >
-                  <Volume2 className="w-4 h-4" />
-                  <span>{isAr ? 'تشغيل نغمة الاحتفال' : 'Play Celebration Chime'}</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => playAchievementSound(activeModalBadge.tier)}
+                    className="flex-1 py-3 rounded-2xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 font-bold text-xs flex items-center justify-center gap-2 border border-emerald-500/20 cursor-pointer"
+                  >
+                    <Volume2 className="w-4 h-4" />
+                    <span>{isAr ? 'تشغيل النغمة' : 'Play Sound'}</span>
+                  </button>
+                  {onPreviewCelebration && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = activeModalBadge;
+                        setActiveModalBadge(null);
+                        onPreviewCelebration(target);
+                      }}
+                      className="flex-1 py-3 rounded-2xl bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-600 dark:text-indigo-300 font-bold text-xs flex items-center justify-center gap-2 border border-indigo-500/25 cursor-pointer"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      <span>{isAr ? 'إعادة الاحتفال' : 'Replay Effect'}</span>
+                    </button>
+                  )}
+                </div>
               )}
 
               <button
@@ -531,4 +539,4 @@ export const AchievementsHub: React.FC<AchievementsHubProps> = ({
       </AnimatePresence>
     </div>
   );
-};
+});

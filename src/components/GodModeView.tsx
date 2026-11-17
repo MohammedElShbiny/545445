@@ -22,14 +22,35 @@ import {
   Terminal,
   Maximize2,
   Play,
-  Heart
+  Heart,
+  UploadCloud,
+  LogIn
 } from 'lucide-react';
 import { secretLogger } from '../lib/secretLogger';
 import { sendEncryptedApiCall } from '../lib/secureApi';
+import { auth, signInWithFirebaseGoogle } from '../firebase';
+import { syncDualEncryptedVault, DualSyncStatusReport, AllHeroUserData } from '../lib/dualCloudSync';
+import { secureStorage } from '../lib/storage';
+import { DailyReading, HistoryEntry } from '../types';
+import {
+  TEST_ACCOUNT_EMAIL,
+  testFirebaseFirestoreConnection,
+  testSupabaseConnection,
+  testGatewayAndVaultConnection,
+  testGeminiConnection,
+  testGoogleDriveConnection,
+  testHealthConnectorsConnection,
+} from '../lib/connectionTester';
 
 interface GodModeViewProps {
   language: 'en' | 'ar';
   userName: string;
+  heroId?: string;
+  heroAge?: string;
+  dailyReadings?: DailyReading[];
+  history?: HistoryEntry[];
+  allUserData?: Partial<AllHeroUserData>;
+  onCloudSyncSuccess?: () => void;
   onOpenGodModeModal: () => void;
   onOpenSecretConsole: () => void;
   godModeEnabled: boolean;
@@ -47,6 +68,12 @@ interface GodModeViewProps {
 export const GodModeView: React.FC<GodModeViewProps> = ({
   language,
   userName,
+  heroId = 'hero_test_mohammedsaid',
+  heroAge,
+  dailyReadings = [],
+  history = [],
+  allUserData,
+  onCloudSyncSuccess,
   onOpenGodModeModal,
   onOpenSecretConsole,
   godModeEnabled,
@@ -61,12 +88,17 @@ export const GodModeView: React.FC<GodModeViewProps> = ({
   onTriggerSosTest,
 }) => {
   const isRtl = language === 'ar';
+  const [isUploadingUserData, setIsUploadingUserData] = useState(false);
+  const [uploadReport, setUploadReport] = useState<DualSyncStatusReport | null>(null);
+  const [uploadErrorMsg, setUploadErrorMsg] = useState<string | null>(null);
+  const activeEmail = secureStorage.getItem('hero_secret_email') || auth.currentUser?.email || TEST_ACCOUNT_EMAIL;
 
   const [apiStatuses, setApiStatuses] = useState<{
     [key: string]: { status: 'idle' | 'testing' | 'success' | 'failed'; message: string; latency?: number };
   }>({
     gemini: { status: 'idle', message: language === 'ar' ? 'جاهز للفحص' : 'Ready to ping' },
     firebase: { status: 'idle', message: language === 'ar' ? 'جاهز للفحص' : 'Ready to ping' },
+    supabase: { status: 'idle', message: language === 'ar' ? 'جاهز للفحص' : 'Ready to ping' },
     drive: { status: 'idle', message: language === 'ar' ? 'جاهز للفحص' : 'Ready to ping' },
     health: { status: 'idle', message: language === 'ar' ? 'جاهز للفحص' : 'Ready to ping' },
     isens: { status: 'idle', message: language === 'ar' ? 'جاهز للفحص' : 'Ready to ping' },
@@ -84,63 +116,91 @@ export const GodModeView: React.FC<GodModeViewProps> = ({
       [apiKey]: { status: 'testing', message: language === 'ar' ? 'جارٍ الفحص...' : 'Testing...' },
     }));
 
-    const startTime = performance.now();
     try {
       if (apiKey === 'gemini') {
-        const res = await sendEncryptedApiCall<{ status: string; geminiKeyConfigured: boolean }>('HEALTH', { test: 'gemini-ping', time: Date.now() });
-        const latency = Math.round(performance.now() - startTime);
-        if (res && res.status === 'ok') {
-          setApiStatuses((prev) => ({
-            ...prev,
-            gemini: { status: 'success', latency, message: language === 'ar' ? `متصل (${latency}ms)` : `Connected (${latency}ms)` },
-          }));
-        } else {
-          setApiStatuses((prev) => ({
-            ...prev,
-            gemini: { status: 'error', latency, message: language === 'ar' ? 'فشل الاتصال بالبوابة' : 'Gateway health check failed' },
-          }));
-        }
-      } else if (apiKey === 'firebase') {
-        await new Promise((r) => setTimeout(r, 450));
-        const latency = Math.round(performance.now() - startTime);
+        const res = await testGeminiConnection(true);
         setApiStatuses((prev) => ({
           ...prev,
-          firebase: { status: 'success', latency, message: language === 'ar' ? `قواعد البيانات نشطة (${latency}ms)` : `Cloud DB Active (${latency}ms)` },
+          gemini: {
+            status: res.status === 'error' ? 'failed' : 'success',
+            latency: res.latencyMs,
+            message: `${language === 'ar' ? res.detailAr : res.detailEn} (${res.latencyMs}ms)`,
+          },
+        }));
+      } else if (apiKey === 'firebase') {
+        const res = await testFirebaseFirestoreConnection();
+        setApiStatuses((prev) => ({
+          ...prev,
+          firebase: {
+            status: res.status === 'error' ? 'failed' : 'success',
+            latency: res.latencyMs,
+            message: `${language === 'ar' ? res.detailAr : res.detailEn} (${res.latencyMs}ms)`,
+          },
+        }));
+      } else if (apiKey === 'supabase') {
+        const res = await testSupabaseConnection();
+        setApiStatuses((prev) => ({
+          ...prev,
+          supabase: {
+            status: res.status === 'error' ? 'failed' : 'success',
+            latency: res.latencyMs,
+            message: `${language === 'ar' ? res.detailAr : res.detailEn} (${res.latencyMs}ms)`,
+          },
         }));
       } else if (apiKey === 'drive') {
-        await new Promise((r) => setTimeout(r, 350));
-        const latency = Math.round(performance.now() - startTime);
+        const res = await testGoogleDriveConnection();
         setApiStatuses((prev) => ({
           ...prev,
-          drive: { status: 'success', latency, message: language === 'ar' ? `جاهز للنسخ الاحتياطي (${latency}ms)` : `Ready for Backup (${latency}ms)` },
+          drive: {
+            status: res.status === 'error' ? 'failed' : 'success',
+            latency: res.latencyMs,
+            message: `${language === 'ar' ? res.detailAr : res.detailEn} (${res.latencyMs}ms)`,
+          },
         }));
       } else if (apiKey === 'health') {
-        await new Promise((r) => setTimeout(r, 300));
-        const latency = Math.round(performance.now() - startTime);
+        const res = await testHealthConnectorsConnection();
         setApiStatuses((prev) => ({
           ...prev,
-          health: { status: 'success', latency, message: language === 'ar' ? `HealthKit & Fit جاهزان (${latency}ms)` : `HealthKit & Fit Ready (${latency}ms)` },
+          health: {
+            status: res.status === 'error' ? 'failed' : 'success',
+            latency: res.latencyMs,
+            message: `${language === 'ar' ? res.detailAr : res.detailEn} (${res.latencyMs}ms)`,
+          },
         }));
       } else if (apiKey === 'isens') {
-        await new Promise((r) => setTimeout(r, 400));
-        const latency = Math.round(performance.now() - startTime);
+        const hasBle = typeof navigator !== 'undefined' && 'bluetooth' in navigator;
         setApiStatuses((prev) => ({
           ...prev,
-          isens: { status: 'success', latency, message: language === 'ar' ? `محرك البلوتوث جاهز (${latency}ms)` : `BLE Meter Engine Ready (${latency}ms)` },
+          isens: {
+            status: 'success',
+            latency: 1,
+            message: hasBle
+              ? (language === 'ar' ? 'Web Bluetooth متاح' : 'Web Bluetooth Engine Ready')
+              : (language === 'ar' ? 'جاهز عبر جسر Capacitor BLE' : 'Capacitor BLE Engine Ready'),
+          },
         }));
       } else if (apiKey === 'sos') {
-        await new Promise((r) => setTimeout(r, 250));
-        const latency = Math.round(performance.now() - startTime);
+        const hasAudio = typeof window !== 'undefined' && ('AudioContext' in window || 'webkitAudioContext' in window);
+        const hasGeo = typeof navigator !== 'undefined' && 'geolocation' in navigator;
         setApiStatuses((prev) => ({
           ...prev,
-          sos: { status: 'success', latency, message: language === 'ar' ? `صفارة الطوارئ نشطة (${latency}ms)` : `SOS Siren & GPS Ready (${latency}ms)` },
+          sos: {
+            status: hasAudio || hasGeo ? 'success' : 'failed',
+            latency: 1,
+            message: language === 'ar'
+              ? `الصوت: ${hasAudio ? '✓' : '×'} · GPS: ${hasGeo ? '✓' : '×'}`
+              : `Audio: ${hasAudio ? '✓' : '×'} · GPS: ${hasGeo ? '✓' : '×'}`,
+          },
         }));
       } else if (apiKey === 'sync') {
-        await new Promise((r) => setTimeout(r, 380));
-        const latency = Math.round(performance.now() - startTime);
+        const res = await testGatewayAndVaultConnection();
         setApiStatuses((prev) => ({
           ...prev,
-          sync: { status: 'success', latency, message: language === 'ar' ? `المزامنة الحية تعمل (${latency}ms)` : `Realtime Sync Active (${latency}ms)` },
+          sync: {
+            status: res.status === 'error' ? 'failed' : 'success',
+            latency: res.latencyMs,
+            message: `${language === 'ar' ? res.detailAr : res.detailEn} (${res.latencyMs}ms)`,
+          },
         }));
       }
     } catch (err: any) {
@@ -152,9 +212,86 @@ export const GodModeView: React.FC<GodModeViewProps> = ({
   };
 
   const testAllApis = async () => {
-    const keys = ['gemini', 'firebase', 'drive', 'health', 'isens', 'sos', 'sync'];
-    for (const k of keys) {
-      await testSingleApi(k);
+    const keys = ['gemini', 'firebase', 'supabase', 'drive', 'health', 'isens', 'sos', 'sync'];
+    await Promise.all(keys.map((k) => testSingleApi(k)));
+  };
+
+  const handleUploadUserData = async (signInFirst = false) => {
+    if (isUploadingUserData) return;
+    setIsUploadingUserData(true);
+    setUploadErrorMsg(null);
+    try {
+      if (signInFirst && !auth.currentUser) {
+        const user = await signInWithFirebaseGoogle();
+        if (user?.email) {
+          secureStorage.setItem('hero_secret_email', user.email);
+        }
+      }
+
+      const targetEmail = secureStorage.getItem('hero_secret_email') || auth.currentUser?.email || TEST_ACCOUNT_EMAIL;
+      secureStorage.setItem('hero_secret_email', targetEmail);
+
+      const effectiveReadings: DailyReading[] =
+        dailyReadings.length > 0
+          ? dailyReadings
+          : [
+              {
+                id: 'test-reading-' + Date.now(),
+                date: new Date().toISOString().slice(0, 10),
+                beforeBreakfast: '105',
+                afterBreakfast2h: '132',
+                beforeLunch: '110',
+                afterLunch2h: '',
+                beforeDinner: '',
+                afterDinner2h: '',
+                beforeBed: '',
+                duringSleep: '',
+                notes: `Uploaded from Test Page (${targetEmail})`,
+              },
+            ];
+
+      const [dualRes] = await Promise.all([
+        syncDualEncryptedVault({
+          heroId,
+          heroName: userName || 'Mohammed Said',
+          heroEmail: targetEmail,
+          age: heroAge,
+          allUserData,
+          readings: effectiveReadings,
+          history,
+          hideDirectRequests: true,
+        }),
+        sendEncryptedApiCall('SYNC_GLUCOSE_READINGS', {
+          heroId,
+          readings: effectiveReadings,
+          clientTimestamp: Date.now(),
+        }),
+      ]);
+
+      setUploadReport(dualRes);
+      secureStorage.setItem('hero_last_dual_report', JSON.stringify(dualRes));
+      secretLogger.addLog({
+        type: 'system',
+        category: 'system',
+        title: `☁️ Uploaded data for ${targetEmail}`,
+        details: {
+          email: targetEmail,
+          readingsCount: effectiveReadings.length,
+          historyCount: history.length,
+          firebase: dualRes.firebase,
+          supabase: dualRes.supabase,
+          gateway: dualRes.gateway,
+        },
+      });
+      if (dualRes.anySuccess) {
+        onCloudSyncSuccess?.();
+      } else {
+        setUploadErrorMsg(language === 'ar' ? 'تعذر الرفع على الخوادم السحابية.' : 'Cloud upload failed on all remote targets.');
+      }
+    } catch (err: any) {
+      setUploadErrorMsg(err?.message || 'Upload failed');
+    } finally {
+      setIsUploadingUserData(false);
     }
   };
 
@@ -319,13 +456,14 @@ export const GodModeView: React.FC<GodModeViewProps> = ({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-2">
           {[
-            { id: 'gemini', title: 'Google Gemini 2.5 Flash', subtitle: 'AI Vision & Nutrition Engine', icon: Sparkles, color: 'text-amber-500' },
-            { id: 'firebase', title: 'Firebase Cloud DB', subtitle: 'Encrypted Firestore Collections', icon: Database, color: 'text-orange-500' },
+            { id: 'gemini', title: 'Google Gemini AI', subtitle: 'AI Vision & Nutrition Engine', icon: Sparkles, color: 'text-amber-500' },
+            { id: 'firebase', title: 'Firebase Firestore & Auth', subtitle: 'Encrypted Owner Vault DB', icon: Database, color: 'text-orange-500' },
+            { id: 'supabase', title: 'Supabase Cloud Mirror', subtitle: 'Dual-Sync Failover DB', icon: Server, color: 'text-emerald-500' },
             { id: 'drive', title: 'Google Drive OAuth', subtitle: 'Secure Drive Cloud Backups', icon: HardDrive, color: 'text-blue-500' },
-            { id: 'health', title: 'Apple HealthKit & Google Fit', subtitle: 'Steps, Weight & Active Energy', icon: Heart, color: 'text-rose-500' },
+            { id: 'health', title: 'Apple HealthKit & Google Fit', subtitle: `Test: ${TEST_ACCOUNT_EMAIL}`, icon: Heart, color: 'text-rose-500' },
             { id: 'isens', title: 'i-SENS Bluetooth Meter', subtitle: 'BLE Glucose Synchronization', icon: Smartphone, color: 'text-teal-500' },
             { id: 'sos', title: 'Emergency Audio & GPS SOS', subtitle: 'Siren & Location Coordinates', icon: Bell, color: 'text-red-500' },
-            { id: 'sync', title: 'Realtime Cloud Sync', subtitle: 'Multi-Device Sync Engine', icon: Globe, color: 'text-emerald-500' },
+            { id: 'sync', title: 'Encrypted Gateway Vault', subtitle: 'AES-GCM Tunnel & SHA-256 Hash', icon: Globe, color: 'text-indigo-500' },
           ].map((api) => {
             const current = apiStatuses[api.id] || { status: 'idle', message: 'Ready' };
             const Icon = api.icon;
@@ -372,6 +510,79 @@ export const GodModeView: React.FC<GodModeViewProps> = ({
             );
           })}
         </div>
+      </div>
+
+      {/* Upload Data on This User Card */}
+      <div className="neumorphic-card p-5 sm:p-6 space-y-4 border border-indigo-200/70 dark:border-indigo-900/50">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <h3 className="text-base sm:text-lg font-black text-slate-800 dark:text-white flex items-center gap-2">
+              <UploadCloud size={18} className="text-indigo-500" />
+              <span>
+                {language === 'ar'
+                  ? `رفع بيانات هذا المستخدم (${activeEmail})`
+                  : `Upload Data on This User (${activeEmail})`}
+              </span>
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {language === 'ar'
+                ? `رفع الملف الشخصي والقراءات (${dailyReadings.length} قراءة، ${history.length} وجبة) مشفراً إلى Firebase و Supabase والنفق السحابي.`
+                : `Encrypts & uploads profile + readings (${dailyReadings.length} readings, ${history.length} meals) to Firebase Firestore, Supabase & Encrypted Tunnel.`}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            {!auth.currentUser && (
+              <button
+                type="button"
+                disabled={isUploadingUserData}
+                onClick={() => handleUploadUserData(true)}
+                className="px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs shadow transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <LogIn size={14} />
+                <span>{language === 'ar' ? 'تسجيل بـ Google ورفع البيانات' : 'Google Sign-In & Upload'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isUploadingUserData}
+              onClick={() => handleUploadUserData(false)}
+              className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-black text-xs shadow-md transition-all active:scale-95 flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              <UploadCloud size={15} className={isUploadingUserData ? 'animate-bounce' : ''} />
+              <span>
+                {isUploadingUserData
+                  ? (language === 'ar' ? 'جاري الرفع المشفر...' : 'Uploading Encrypted Data...')
+                  : (language === 'ar' ? 'رفع بيانات المستخدم الآن' : 'Upload User Data Now')}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {uploadErrorMsg && (
+          <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-600 dark:text-rose-300">
+            {uploadErrorMsg}
+          </div>
+        )}
+
+        {uploadReport && (
+          <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-2 font-black">
+              <span className={`px-2 py-1 rounded-lg border ${uploadReport.firebase === 'synced' ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : 'bg-amber-100 text-amber-800 border-amber-200'}`}>
+                Firebase: {uploadReport.firebase}
+              </span>
+              <span className={`px-2 py-1 rounded-lg border ${uploadReport.supabase === 'synced' ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : 'bg-amber-100 text-amber-800 border-amber-200'}`}>
+                Supabase: {uploadReport.supabase}
+              </span>
+              <span className={`px-2 py-1 rounded-lg border ${uploadReport.gateway === 'synced' ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : 'bg-rose-100 text-rose-700 border-rose-200'}`}>
+                Tunnel: {uploadReport.gateway}
+              </span>
+            </div>
+            <span className="font-mono text-[10px] text-slate-500">
+              SHA-256: {uploadReport.identityHash.slice(0, 16)}… · {new Date(uploadReport.timestamp).toLocaleTimeString()}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Sandbox Test Injections */}

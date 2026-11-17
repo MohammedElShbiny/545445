@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, memo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Utensils, 
@@ -30,7 +30,7 @@ interface FoodPortionModalProps {
   onConfirm: (weight: number) => void;
 }
 
-export const FoodPortionModal: React.FC<FoodPortionModalProps> = ({
+export const FoodPortionModal: React.FC<FoodPortionModalProps> = memo(({
   isOpen,
   food,
   language,
@@ -258,27 +258,31 @@ export const FoodPortionModal: React.FC<FoodPortionModalProps> = ({
 
           {/* Actions */}
           <div className="flex items-center gap-3">
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.95 }}
+              transition={{ type: 'spring', stiffness: 450, damping: 24, mass: 0.6 }}
               onClick={handleConfirm}
-              className="flex-1 py-3.5 px-5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/30 transition-all cursor-pointer"
+              className="flex-1 py-3.5 px-5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/30 transition-colors cursor-pointer"
             >
               <Check size={18} className="stroke-[2.5]" />
               <span>{language === 'ar' ? 'إضافة إلى الوجبة' : 'Add to Meal'}</span>
-            </button>
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.95 }}
+              transition={{ type: 'spring', stiffness: 450, damping: 24, mass: 0.6 }}
               onClick={onClose}
-              className="py-3.5 px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-sm transition-all cursor-pointer"
+              className="py-3.5 px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-sm transition-colors cursor-pointer"
             >
               {language === 'ar' ? 'إلغاء' : 'Cancel'}
-            </button>
+            </motion.button>
           </div>
         </motion.div>
       </div>
     </AnimatePresence>
   );
-};
+});
 
 export default FoodPortionModal;

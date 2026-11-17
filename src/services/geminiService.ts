@@ -1,5 +1,6 @@
 import { offlineFoodDatabase } from "../offline-db-food";
 import { sendEncryptedApiCall } from "../lib/secureApi";
+import { buildAiCacheKey, withAiCache } from "../lib/aiCache";
 
 export interface SemanticSearchResult {
   success: boolean;
@@ -47,29 +48,41 @@ export interface VoiceMealAnalysis {
 }
 
 export async function searchFoodSemantic(query: string, lang: string = 'ar'): Promise<SemanticSearchResult | null> {
-  const offlineDbStr = JSON.stringify(offlineFoodDatabase.map(f => ({
-    id: Math.random().toString(), name_en: f.nameEn, name_ar: f.nameAr, carbs: f.carbs, cat_en: "", cat_ar: "", serving: f.unit
-  })));
+  const cacheKey = buildAiCacheKey('semantic', query, lang);
+  const { data } = await withAiCache<SemanticSearchResult>(cacheKey, async () => {
+    const offlineDbStr = JSON.stringify(offlineFoodDatabase.map(f => ({
+      id: Math.random().toString(), name_en: f.nameEn, name_ar: f.nameAr, carbs: f.carbs, cat_en: "", cat_ar: "", serving: f.unit
+    })));
 
-  try {
-    const encryptedResult = await sendEncryptedApiCall<SemanticSearchResult>("GEMINI_SEMANTIC", { query, lang, offlineDbStr });
-    if (encryptedResult) return encryptedResult;
-  } catch (e) {
-    console.warn("Secure semantic search failed:", e);
-  }
+    try {
+      const encryptedResult = await sendEncryptedApiCall<SemanticSearchResult>("GEMINI_SEMANTIC", { query, lang, offlineDbStr });
+      if (encryptedResult && encryptedResult.success && encryptedResult.results?.length > 0) {
+        return encryptedResult;
+      }
+    } catch (e) {
+      console.warn("Secure semantic search failed:", e);
+    }
+    return null;
+  });
 
-  return null;
+  return data;
 }
 
 export async function estimateCarbs(query: string): Promise<CarbEstimation | null> {
-  try {
-    const encryptedResult = await sendEncryptedApiCall<CarbEstimation>("GEMINI_ESTIMATE", { query });
-    if (encryptedResult) return encryptedResult;
-  } catch (e) {
-    console.warn("Secure carb estimation failed:", e);
-  }
+  const cacheKey = buildAiCacheKey('estimate', query);
+  const { data } = await withAiCache<CarbEstimation>(cacheKey, async () => {
+    try {
+      const encryptedResult = await sendEncryptedApiCall<CarbEstimation>("GEMINI_ESTIMATE", { query });
+      if (encryptedResult && typeof encryptedResult.carbs === 'number' && encryptedResult.carbs > 0) {
+        return encryptedResult;
+      }
+    } catch (e) {
+      console.warn("Secure carb estimation failed:", e);
+    }
+    return null;
+  });
 
-  return null;
+  return data;
 }
 
 export async function analyzeFoodPdf(base64Data: string): Promise<FoodItemExtracted[]> {
@@ -84,14 +97,21 @@ export async function analyzeFoodPdf(base64Data: string): Promise<FoodItemExtrac
 }
 
 export async function translateFoodNames(names: string[], targetLang: string): Promise<string[]> {
-  try {
-    const encryptedResult = await sendEncryptedApiCall<string[]>("GEMINI_TRANSLATE", { names, targetLang });
-    if (encryptedResult && Array.isArray(encryptedResult)) return encryptedResult;
-  } catch (e) {
-    console.warn("Secure translation failed:", e);
-  }
+  if (!names || names.length === 0) return names;
+  const cacheKey = buildAiCacheKey('translate', names.join('|'), targetLang);
+  const { data } = await withAiCache<string[]>(cacheKey, async () => {
+    try {
+      const encryptedResult = await sendEncryptedApiCall<string[]>("GEMINI_TRANSLATE", { names, targetLang });
+      if (encryptedResult && Array.isArray(encryptedResult) && encryptedResult.length > 0) {
+        return encryptedResult;
+      }
+    } catch (e) {
+      console.warn("Secure translation failed:", e);
+    }
+    return null;
+  });
 
-  return names;
+  return data || names;
 }
 
 function extractTimeFromText(spokenText: string, lang: string = 'en'): { capturedTimestamp: string; timeDisplayString: string } {

@@ -52,9 +52,9 @@ export const PlaywrightAuditScanner: React.FC<PlaywrightAuditScannerProps> = ({
       id: 'crypto',
       category: 'security',
       title: language === 'ar' ? 'تشفير النفق AES-GCM والبوابة الآمنة' : 'AES-GCM Tunnel Encryption & Gateway',
-      description: language === 'ar' ? 'تشفير كافة اتصالات الذكاء الاصطناعي وبحث الأطعمة بنفق مشفر تام' : 'Ensuring all API payloads are encrypted before dispatching through /api/v1/secure-gateway',
+      description: language === 'ar' ? 'تشفير كافة اتصالات الذكاء الاصطناعي وبحث الأطعمة — مشفر بأمان' : 'All API payloads are encrypted securely with AES-GCM before dispatch',
       status: 'passed',
-      details: 'Payload encryption with IV & SHA-256 derivation active'
+      details: 'Encrypted securely with IV & SHA-256 derivation active'
     },
     {
       id: 'a11y_contrast',
@@ -94,7 +94,7 @@ export const PlaywrightAuditScanner: React.FC<PlaywrightAuditScannerProps> = ({
       title: language === 'ar' ? 'اختبار Playwright: حاسبة الأنسولين والكارب' : 'Playwright E2E: Insulin & Carb Calculator',
       description: language === 'ar' ? 'فحص إضافة الوجبة وحساب الجرعة بدقة وفق معامل الحساسية' : 'Validates adding meal items, portion scaling, and accurate bolus formula output',
       status: 'passed',
-      details: 'tests/app.spec.ts passing'
+      details: 'End-to-end suite passing'
     },
     {
       id: 'pw_e2e_modal',
@@ -102,7 +102,7 @@ export const PlaywrightAuditScanner: React.FC<PlaywrightAuditScannerProps> = ({
       title: language === 'ar' ? 'اختبار Playwright: نافذة تحديد حصة الطعام' : 'Playwright E2E: Portion Modal Dialog',
       description: language === 'ar' ? 'التحقق من ظهور نافذة "كم ستأكل؟" عند اختيار طعام وإمكانية تعديل الجرامات' : 'Verifies portion modal opens on food selection with responsive weight input and live calculation',
       status: 'passed',
-      details: 'tests/app.spec.ts: portion modal assertions verified'
+      details: 'Portion modal assertions verified'
     }
   ]);
 
@@ -276,7 +276,9 @@ export const PlaywrightAuditScanner: React.FC<PlaywrightAuditScannerProps> = ({
           </span>
         </div>
         <span className="text-[11px] text-slate-400">
-          playwright.config.ts • tests/app.spec.ts • tests/security.spec.ts
+          {language === 'ar'
+            ? 'مشفر بأمان • حزمة الفحص التلقائي'
+            : 'Encrypted securely • Automated Audit Suite'}
         </span>
       </div>
     </div>

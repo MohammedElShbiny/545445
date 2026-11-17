@@ -55,8 +55,8 @@ export const UnifiedHealthConnectorModal: React.FC<UnifiedHealthConnectorModalPr
   );
   const [logs, setLogs] = useState<SyncLogEntry[]>(() => healthManager.getLogs());
   const [isSyncing, setIsSyncing] = useState(false);
-  const [appleEmailInput, setAppleEmailInput] = useState('hero.apple@icloud.com');
-  const [googleEmailInput, setGoogleEmailInput] = useState('hero.diabetes@gmail.com');
+  const [appleEmailInput, setAppleEmailInput] = useState('mohammedsaid3443@gmail.com');
+  const [googleEmailInput, setGoogleEmailInput] = useState('mohammedsaid3443@gmail.com');
   const [showConnectForm, setShowConnectForm] = useState<'apple' | 'google' | null>(null);
 
   // Manual entry modal states
@@ -372,7 +372,7 @@ export const UnifiedHealthConnectorModal: React.FC<UnifiedHealthConnectorModalPr
                       type="email"
                       value={appleEmailInput}
                       onChange={(e) => setAppleEmailInput(e.target.value)}
-                      placeholder="hero.apple@icloud.com"
+                      placeholder="mohammedsaid3443@gmail.com"
                       className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs font-mono focus:border-rose-400 outline-none"
                     />
                     <div className="flex justify-end gap-2 pt-1">
@@ -554,7 +554,7 @@ export const UnifiedHealthConnectorModal: React.FC<UnifiedHealthConnectorModalPr
                       type="email"
                       value={googleEmailInput}
                       onChange={(e) => setGoogleEmailInput(e.target.value)}
-                      placeholder="hero.diabetes@gmail.com"
+                      placeholder="mohammedsaid3443@gmail.com"
                       className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs font-mono focus:border-emerald-400 outline-none"
                     />
                     <div className="flex justify-end gap-2 pt-1">

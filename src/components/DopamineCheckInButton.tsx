@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback, memo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Check, Sparkles } from 'lucide-react';
 import { triggerImpactHeavy, triggerNotificationSuccess, triggerImpactLight } from '../lib/haptics';
+import { SuccessTick } from './AnimationTricks';
 
 interface DopamineCheckInButtonProps {
   isCompleted: boolean;
@@ -11,25 +11,22 @@ interface DopamineCheckInButtonProps {
   ariaLabel?: string;
 }
 
-export const DopamineCheckInButton: React.FC<DopamineCheckInButtonProps> = ({
+export const DopamineCheckInButton: React.FC<DopamineCheckInButtonProps> = memo(({
   isCompleted,
   onToggle,
   label,
   size = 'md',
   ariaLabel = 'Confirm and log check-in'
 }) => {
-  const [isAnimating, setIsAnimating] = useState(false);
   const [particles, setParticles] = useState<Array<{ id: number; x: number; y: number; color: string }>>([]);
 
-  const handleClick = () => {
+  const handleClick = useCallback(() => {
     const next = !isCompleted;
-    setIsAnimating(true);
 
     if (next) {
       triggerImpactHeavy();
       triggerNotificationSuccess();
 
-      // Emit celebratory micro-sparkles
       const newParticles = Array.from({ length: 8 }, (_, i) => {
         const angle = (i / 8) * (2 * Math.PI);
         const distance = size === 'lg' ? 36 : 28;
@@ -47,11 +44,10 @@ export const DopamineCheckInButton: React.FC<DopamineCheckInButtonProps> = ({
     }
 
     onToggle(next);
-    setTimeout(() => setIsAnimating(false), 400);
-  };
+  }, [isCompleted, onToggle, size]);
 
   const dim = size === 'lg' ? 'w-14 h-14' : 'w-12 h-12';
-  const iconSize = size === 'lg' ? 26 : 22;
+  const iconSize = size === 'lg' ? 32 : 26;
 
   return (
     <div className="inline-flex items-center gap-3 select-none">
@@ -59,12 +55,8 @@ export const DopamineCheckInButton: React.FC<DopamineCheckInButtonProps> = ({
         <motion.button
           type="button"
           onClick={handleClick}
-          whileTap={{ scale: 0.82 }}
-          animate={
-            isCompleted
-              ? { scale: [0.82, 1.12, 1.0], transition: { duration: 0.45, ease: 'easeOut' } }
-              : { scale: 1.0 }
-          }
+          whileTap={{ scale: 0.95 }}
+          transition={{ type: 'spring', stiffness: 520, damping: 24 }}
           role="checkbox"
           aria-checked={isCompleted}
           aria-label={ariaLabel}
@@ -76,21 +68,14 @@ export const DopamineCheckInButton: React.FC<DopamineCheckInButtonProps> = ({
         >
           <AnimatePresence mode="wait">
             {isCompleted ? (
-              <motion.div
-                key="check"
-                initial={{ scale: 0.3, opacity: 0, rotate: -20 }}
-                animate={{ scale: 1, opacity: 1, rotate: 0 }}
-                exit={{ scale: 0.4, opacity: 0 }}
-                transition={{ type: 'spring', damping: 14, stiffness: 260 }}
-              >
-                <Check size={iconSize} className="stroke-[3]" />
-              </motion.div>
+              <SuccessTick key="success-tick" size={iconSize} circleFill="#10b981" strokeColor="#ffffff" />
             ) : (
               <motion.div
                 key="empty"
-                initial={{ scale: 0.8, opacity: 0.5 }}
+                initial={{ scale: 0.85, opacity: 0.6 }}
                 animate={{ scale: 1, opacity: 1 }}
                 exit={{ scale: 0.5, opacity: 0 }}
+                transition={{ duration: 0.15 }}
               >
                 <div className="w-3.5 h-3.5 rounded-full border-2 border-current" />
               </motion.div>
@@ -115,11 +100,11 @@ export const DopamineCheckInButton: React.FC<DopamineCheckInButtonProps> = ({
       </div>
 
       {label && (
-        <span 
+        <span
           onClick={handleClick}
           className={`text-xs sm:text-sm font-black cursor-pointer transition-colors ${
-            isCompleted 
-              ? 'text-emerald-700 dark:text-emerald-300' 
+            isCompleted
+              ? 'text-emerald-700 dark:text-emerald-300'
               : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
           }`}
         >
@@ -128,6 +113,7 @@ export const DopamineCheckInButton: React.FC<DopamineCheckInButtonProps> = ({
       )}
     </div>
   );
-};
+});
 
+DopamineCheckInButton.displayName = 'DopamineCheckInButton';
 export default DopamineCheckInButton;

@@ -56,14 +56,30 @@ dependencies {
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')
     implementation project(':isensdk')
+    implementation "androidx.health.connect:connect-client:1.1.0-alpha11"
+    implementation "com.google.android.gms:play-services-fitness:21.2.0"
+    implementation "com.google.android.gms:play-services-auth:21.2.0"
+
+    // Firebase Android SDK (BoM manages compatible versions automatically)
+    implementation platform('com.google.firebase:firebase-bom:33.10.0')
+    implementation 'com.google.firebase:firebase-analytics'
+    implementation 'com.google.firebase:firebase-auth'
+    implementation 'com.google.firebase:firebase-firestore'
+    implementation 'com.google.firebase:firebase-messaging'
 }
 
 apply from: 'capacitor.build.gradle'
 
 try {
-    def servicesJSON = file('google-services.json')
-    if (servicesJSON.text) {
+    def rootServicesJSON = file('../../google-services.json')
+    def appServicesJSON = file('google-services.json')
+    if (rootServicesJSON.exists() && rootServicesJSON.text?.trim()) {
+        appServicesJSON.text = rootServicesJSON.text
+    }
+    if (appServicesJSON.exists() && appServicesJSON.text?.trim()) {
         apply plugin: 'com.google.gms.google-services'
+    } else {
+        logger.warn("google-services.json not found in root or android/app/, google-services plugin not applied.")
     }
 } catch(Exception e) {
     logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")

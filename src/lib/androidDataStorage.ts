@@ -4,15 +4,32 @@ import { Capacitor } from '@capacitor/core';
 const LOGS_FILE_NAME = 'hero_sugar_daily_readings.json';
 const BACKUP_FILE_NAME = 'hero_sugar_app_data.json';
 
+function getScopedLogsFileName(heroId?: string | null): string {
+  if (heroId && heroId.trim()) {
+    const safeId = heroId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    return `hero_sugar_daily_readings_${safeId}.json`;
+  }
+  return LOGS_FILE_NAME;
+}
+
+function getScopedStorageKey(heroId?: string | null): string {
+  if (heroId && heroId.trim()) {
+    return `hero_readings_${heroId.trim()}`;
+  }
+  return 'hero_readings';
+}
+
 /**
- * Saves daily glucose readings directly to Android's private data folder (/data/user/0/<pkg>/files/hero_sugar_daily_readings.json).
+ * Saves daily glucose readings directly to Android's private data folder scoped per heroId.
  */
-export async function saveReadingsToAndroidDataFolder(readings: any[]): Promise<boolean> {
+export async function saveReadingsToAndroidDataFolder(readings: any[], heroId?: string | null): Promise<boolean> {
   const json = JSON.stringify(readings, null, 2);
+  const storageKey = getScopedStorageKey(heroId);
+  const fileName = getScopedLogsFileName(heroId);
   
-  // Always update localStorage first
+  // Always update hero-scoped localStorage first
   try {
-    localStorage.setItem('hero_readings', JSON.stringify(readings));
+    localStorage.setItem(storageKey, JSON.stringify(readings));
   } catch (e) {
     console.error('localStorage error:', e);
   }
@@ -22,13 +39,13 @@ export async function saveReadingsToAndroidDataFolder(readings: any[]): Promise<
     try {
       if (Filesystem && typeof Filesystem.writeFile === 'function') {
         await Filesystem.writeFile({
-          path: LOGS_FILE_NAME,
+          path: fileName,
           data: json,
           directory: Directory.Data,
           encoding: Encoding.UTF8,
         }).catch(async () => {
           await Filesystem.writeFile({
-            path: LOGS_FILE_NAME,
+            path: fileName,
             data: json,
             directory: Directory.Documents,
             encoding: Encoding.UTF8,
@@ -44,19 +61,22 @@ export async function saveReadingsToAndroidDataFolder(readings: any[]): Promise<
 }
 
 /**
- * Loads daily glucose readings from Android's private data folder.
+ * Loads daily glucose readings from Android's private data folder strictly scoped per heroId.
  */
-export async function loadReadingsFromAndroidDataFolder(): Promise<any[] | null> {
+export async function loadReadingsFromAndroidDataFolder(heroId?: string | null): Promise<any[] | null> {
+  const storageKey = getScopedStorageKey(heroId);
+  const fileName = getScopedLogsFileName(heroId);
+
   if (Capacitor.isNativePlatform()) {
     try {
       if (Filesystem && typeof Filesystem.readFile === 'function') {
         const fileResult = await Filesystem.readFile({
-          path: LOGS_FILE_NAME,
+          path: fileName,
           directory: Directory.Data,
           encoding: Encoding.UTF8,
         }).catch(async () => {
           return await Filesystem.readFile({
-            path: LOGS_FILE_NAME,
+            path: fileName,
             directory: Directory.Documents,
             encoding: Encoding.UTF8,
           }).catch(() => null);
@@ -74,9 +94,9 @@ export async function loadReadingsFromAndroidDataFolder(): Promise<any[] | null>
     }
   }
 
-  // Fallback to localStorage
+  // Fallback strictly to hero-scoped localStorage
   try {
-    const local = localStorage.getItem('hero_readings');
+    const local = localStorage.getItem(storageKey);
     if (local) {
       return JSON.parse(local);
     }

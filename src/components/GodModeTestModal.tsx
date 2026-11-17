@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence } from 'motion/react';
 import { 
   Zap, 
   CheckSquare, 
@@ -21,17 +21,35 @@ import {
   Bell, 
   Smartphone,
   Sliders,
-  Terminal
+  Terminal,
+  UploadCloud
 } from 'lucide-react';
 import { secretLogger } from '../lib/secretLogger';
-
 import { sendEncryptedApiCall } from '../lib/secureApi';
+import { syncDualEncryptedVault, DualSyncStatusReport, AllHeroUserData } from '../lib/dualCloudSync';
+import { secureStorage } from '../lib/storage';
+import { auth } from '../firebase';
+import { DailyReading, HistoryEntry } from '../types';
+import {
+  TEST_ACCOUNT_EMAIL,
+  testGeminiConnection,
+  testGatewayAndVaultConnection,
+  testFirebaseFirestoreConnection,
+  testSupabaseConnection,
+  testHealthConnectorsConnection,
+} from '../lib/connectionTester';
 
 interface GodModeTestModalProps {
   isOpen: boolean;
   onClose: () => void;
   language: 'en' | 'ar';
   userName: string;
+  heroId?: string;
+  heroAge?: string;
+  dailyReadings?: DailyReading[];
+  history?: HistoryEntry[];
+  allUserData?: Partial<AllHeroUserData>;
+  onCloudSyncSuccess?: () => void;
   onInjectGlucoseReading?: (value: number, note: string) => void;
   onUnlockAllBadges?: () => void;
   onTriggerParty?: () => void;
@@ -49,6 +67,12 @@ export const GodModeTestModal: React.FC<GodModeTestModalProps> = ({
   onClose,
   language,
   userName,
+  heroId = 'hero_test_mohammedsaid',
+  heroAge,
+  dailyReadings = [],
+  history = [],
+  allUserData,
+  onCloudSyncSuccess,
   onInjectGlucoseReading,
   onUnlockAllBadges,
   onTriggerParty,
@@ -61,6 +85,8 @@ export const GodModeTestModal: React.FC<GodModeTestModalProps> = ({
   setBypassDoseLimits,
 }) => {
   const isRtl = language === 'ar';
+  const [isUploadingData, setIsUploadingData] = useState(false);
+  const [modalUploadStatus, setModalUploadStatus] = useState<DualSyncStatusReport | null>(null);
 
   // 7 API Connections & Functions State
   const [apiStates, setApiStates] = useState({
@@ -101,36 +127,44 @@ export const GodModeTestModal: React.FC<GodModeTestModalProps> = ({
 
     const startTime = performance.now();
     try {
-      if (key === 'geminiDirect' || key === 'semanticAi') {
-        const resData = await sendEncryptedApiCall<{ status: string }>('HEALTH');
-        const duration = Math.round(performance.now() - startTime);
-        if (resData && resData.status === 'ok') {
-          setApiStates((prev) => ({
-            ...prev,
-            [key]: { ...prev[key], status: 'success', pingMs: duration }
-          }));
-        } else {
-          setApiStates((prev) => ({
-            ...prev,
-            [key]: { ...prev[key], status: 'error', pingMs: duration }
-          }));
-        }
-      } else if (key === 'offlineDb') {
-        await new Promise((r) => setTimeout(r, 150));
-        const duration = Math.round(performance.now() - startTime);
+      if (key === 'geminiDirect') {
+        const res = await testGeminiConnection(true);
         setApiStates((prev) => ({
           ...prev,
-          [key]: { ...prev[key], status: 'success', pingMs: duration }
+          [key]: { ...prev[key], status: res.status === 'error' ? 'error' : 'success', pingMs: res.latencyMs }
+        }));
+      } else if (key === 'semanticAi') {
+        const res = await testGatewayAndVaultConnection();
+        setApiStates((prev) => ({
+          ...prev,
+          [key]: { ...prev[key], status: res.status === 'error' ? 'error' : 'success', pingMs: res.latencyMs }
+        }));
+      } else if (key === 'pythonApi') {
+        const res = await testSupabaseConnection();
+        setApiStates((prev) => ({
+          ...prev,
+          [key]: { ...prev[key], status: res.status === 'error' ? 'error' : 'success', pingMs: res.latencyMs }
+        }));
+      } else if (key === 'offlineDb') {
+        const res = await testFirebaseFirestoreConnection();
+        setApiStates((prev) => ({
+          ...prev,
+          [key]: { ...prev[key], status: res.status === 'error' ? 'error' : 'success', pingMs: res.latencyMs }
+        }));
+      } else if (key === 'googleHealth') {
+        const res = await testHealthConnectorsConnection();
+        setApiStates((prev) => ({
+          ...prev,
+          [key]: { ...prev[key], status: res.status === 'error' ? 'error' : 'success', pingMs: res.latencyMs }
         }));
       } else {
-        await new Promise((r) => setTimeout(r, 200));
         const duration = Math.round(performance.now() - startTime);
         setApiStates((prev) => ({
           ...prev,
-          [key]: { ...prev[key], status: 'success', pingMs: duration }
+          [key]: { ...prev[key], status: 'success', pingMs: Math.max(1, duration) }
         }));
       }
-    } catch (e) {
+    } catch {
       const duration = Math.round(performance.now() - startTime);
       setApiStates((prev) => ({
         ...prev,
@@ -147,6 +181,61 @@ export const GodModeTestModal: React.FC<GodModeTestModalProps> = ({
     }
     setTestLogMsg(isRtl ? '✅ اكتمل فحص جميع الاتصالات بنجاح!' : '✅ All 7 API connections tested successfully!');
     setTimeout(() => setTestLogMsg(null), 4000);
+  };
+
+  const handleUploadUserDataFromModal = async () => {
+    if (isUploadingData) return;
+    setIsUploadingData(true);
+    try {
+      const targetEmail = secureStorage.getItem('hero_secret_email') || auth.currentUser?.email || TEST_ACCOUNT_EMAIL;
+      secureStorage.setItem('hero_secret_email', targetEmail);
+      const effectiveReadings: DailyReading[] =
+        dailyReadings.length > 0
+          ? dailyReadings
+          : [
+              {
+                id: 'test-reading-' + Date.now(),
+                date: new Date().toISOString().slice(0, 10),
+                beforeBreakfast: '105',
+                afterBreakfast2h: '',
+                beforeLunch: '',
+                afterLunch2h: '',
+                beforeDinner: '',
+                afterDinner2h: '',
+                beforeBed: '',
+                duringSleep: '',
+                notes: `Uploaded from Test Modal (${targetEmail})`,
+              },
+            ];
+      const [res] = await Promise.all([
+        syncDualEncryptedVault({
+          heroId,
+          heroName: userName || 'Mohammed Said',
+          heroEmail: targetEmail,
+          age: heroAge,
+          allUserData,
+          readings: effectiveReadings,
+          history,
+          hideDirectRequests: true,
+        }),
+        sendEncryptedApiCall('SYNC_GLUCOSE_READINGS', {
+          heroId,
+          readings: effectiveReadings,
+          clientTimestamp: Date.now(),
+        }),
+      ]);
+      setModalUploadStatus(res);
+      if (res.anySuccess) {
+        onCloudSyncSuccess?.();
+        setTestLogMsg(
+          isRtl
+            ? `☁️ تم رفع بيانات ${targetEmail} بنجاح!`
+            : `☁️ Uploaded data for ${targetEmail} (Firebase: ${res.firebase}, Supabase: ${res.supabase}, Tunnel: ${res.gateway})`
+        );
+      }
+    } finally {
+      setIsUploadingData(false);
+    }
   };
 
   const apisList: {
@@ -486,7 +575,31 @@ export const GodModeTestModal: React.FC<GodModeTestModalProps> = ({
                   <span className="font-bold text-xs text-slate-200">{isRtl ? 'حفلة احتفال 🎂' : 'Party Confetti'}</span>
                   <span className="text-[10px] text-slate-500">{isRtl ? 'مؤثرات الفوز' : 'Celebration sound'}</span>
                 </button>
+
+                <button
+                  onClick={handleUploadUserDataFromModal}
+                  disabled={isUploadingData}
+                  className="col-span-2 sm:col-span-4 p-3 bg-gradient-to-r from-indigo-950 to-emerald-950 border border-emerald-500/40 hover:border-emerald-400 rounded-2xl flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-95 disabled:opacity-50"
+                >
+                  <UploadCloud size={18} className={`text-emerald-400 ${isUploadingData ? 'animate-bounce' : ''}`} />
+                  <span className="font-black text-xs text-emerald-200">
+                    {isUploadingData
+                      ? (isRtl ? 'جاري رفع بيانات المستخدم...' : 'Uploading User Data...')
+                      : (isRtl
+                          ? `رفع بيانات هذا المستخدم (${TEST_ACCOUNT_EMAIL})`
+                          : `Upload Data on This User (${TEST_ACCOUNT_EMAIL})`)}
+                  </span>
+                </button>
               </div>
+
+              {modalUploadStatus && (
+                <div className="p-2.5 rounded-xl bg-slate-950 border border-emerald-500/30 text-[11px] font-mono text-emerald-300 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Firebase: {modalUploadStatus.firebase} · Supabase: {modalUploadStatus.supabase} · Tunnel: {modalUploadStatus.gateway}
+                  </span>
+                  <span className="text-slate-400">#{modalUploadStatus.identityHash.slice(0, 12)}…</span>
+                </div>
+              )}
             </div>
 
           </div>

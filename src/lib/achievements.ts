@@ -457,7 +457,11 @@ export interface AchievementEvaluationContext {
   hasDriveBackup?: boolean;
   birthdayPartyOpened?: boolean;
   isSubscriber?: boolean;
+  checkupStar?: boolean;
+  hitSteps?: boolean;
   godModeUnlockedAll?: boolean;
+  manualOverrides?: Record<string, boolean>;
+  strictIsolation?: boolean;
 }
 
 export interface AchievementEvaluationResult {
@@ -470,7 +474,9 @@ export interface AchievementEvaluationResult {
 const STORAGE_UNLOCKED_KEY = 'hero_achievements_unlocked_map';
 
 export function evaluateAchievements(ctx: AchievementEvaluationContext): AchievementEvaluationResult {
-  const manualOverrides = (secureStorage.getJson(STORAGE_UNLOCKED_KEY, {}) as Record<string, boolean>) || {};
+  const manualOverrides = ctx.strictIsolation
+    ? (ctx.manualOverrides || {})
+    : ((ctx.manualOverrides || secureStorage.getJson(STORAGE_UNLOCKED_KEY, {}) || {}) as Record<string, boolean>);
   const unlocked: Record<string, boolean> = {};
   const progress: Record<string, number> = {};
 
@@ -490,7 +496,9 @@ export function evaluateAchievements(ctx: AchievementEvaluationContext): Achieve
   unlocked['new_hero'] = hasProfile;
 
   // 2. Story Time
-  const visitedStory = Boolean(ctx.visitedStoryTime || secureStorage.getItem('hero_visited_story') === 'true');
+  const visitedStory = ctx.strictIsolation
+    ? Boolean(ctx.visitedStoryTime)
+    : Boolean(ctx.visitedStoryTime || secureStorage.getItem('hero_visited_story') === 'true');
   progress['story_time'] = visitedStory ? 1 : 0;
   unlocked['story_time'] = visitedStory;
 
@@ -508,12 +516,31 @@ export function evaluateAchievements(ctx: AchievementEvaluationContext): Achieve
 
   // 5. Three Plates
   // Check if any date has breakfast, lunch, and dinner logged
+  const normalizeDayKey = (h: { date?: string; timestamp?: number }): string => {
+    if (h.date) {
+      const isoMatch = h.date.match(/^(\d{4}-\d{2}-\d{2})/);
+      if (isoMatch) return isoMatch[1];
+      const parsed = new Date(h.date);
+      if (!isNaN(parsed.getTime())) {
+        return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`;
+      }
+    }
+    if (h.timestamp) {
+      const d = new Date(h.timestamp);
+      if (!isNaN(d.getTime())) {
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      }
+    }
+    return 'unknown';
+  };
+
   const dateMealsMap: Record<string, Set<string>> = {};
   if (ctx.history) {
     ctx.history.forEach(h => {
-      const d = h.date || (h.timestamp ? new Date(h.timestamp).toISOString().split('T')[0] : 'unknown');
+      const d = normalizeDayKey(h);
       if (!dateMealsMap[d]) dateMealsMap[d] = new Set();
-      if (h.meal) dateMealsMap[d].add(h.meal);
+      const mealName = h.meal || (h as any).mealType;
+      if (mealName) dateMealsMap[d].add(mealName);
     });
   }
   let maxPlatesInDay = 0;
@@ -533,7 +560,9 @@ export function evaluateAchievements(ctx: AchievementEvaluationContext): Achieve
   unlocked['kitchen_inventor'] = customCount >= 1;
 
   // 7. Ask Hero
-  const usedAi = Boolean(ctx.usedAskHero || secureStorage.getItem('hero_used_ask_hero') === 'true');
+  const usedAi = ctx.strictIsolation
+    ? Boolean(ctx.usedAskHero)
+    : Boolean(ctx.usedAskHero || secureStorage.getItem('hero_used_ask_hero') === 'true');
   progress['ask_hero'] = usedAi ? 1 : 0;
   unlocked['ask_hero'] = usedAi;
 
@@ -670,12 +699,16 @@ export function evaluateAchievements(ctx: AchievementEvaluationContext): Achieve
   // 17. Step Spark
   const stepTarget = ctx.targetSteps || 6000;
   const currentSteps = ctx.todaySteps || 0;
-  const hitStep = currentSteps >= stepTarget || secureStorage.getItem('hero_hit_steps') === 'true';
+  const hitStep = ctx.strictIsolation
+    ? Boolean(ctx.hitSteps || currentSteps >= stepTarget)
+    : (currentSteps >= stepTarget || secureStorage.getItem('hero_hit_steps') === 'true');
   progress['step_spark'] = hitStep ? 1 : 0;
   unlocked['step_spark'] = hitStep;
 
   // 18. Move Streak (3 days of activity)
-  const actStreak = ctx.activeMinutesStreak || (secureStorage.getItem('hero_activity_streak') ? parseInt(secureStorage.getItem('hero_activity_streak')!, 10) : 0);
+  const actStreak = ctx.strictIsolation
+    ? (ctx.activeMinutesStreak || 0)
+    : (ctx.activeMinutesStreak || (secureStorage.getItem('hero_activity_streak') ? parseInt(secureStorage.getItem('hero_activity_streak')!, 10) : 0));
   progress['move_streak'] = Math.min(3, actStreak);
   unlocked['move_streak'] = actStreak >= 3;
 
@@ -690,7 +723,9 @@ export function evaluateAchievements(ctx: AchievementEvaluationContext): Achieve
   unlocked['allergy_card'] = hasAllergies;
 
   // 21. Report for the Doctor
-  const exported = Boolean(ctx.hasExportedReport || secureStorage.getItem('hero_exported_report') === 'true');
+  const exported = ctx.strictIsolation
+    ? Boolean(ctx.hasExportedReport)
+    : Boolean(ctx.hasExportedReport || secureStorage.getItem('hero_exported_report') === 'true');
   progress['doctor_report'] = exported ? 1 : 0;
   unlocked['doctor_report'] = exported;
 
@@ -700,17 +735,23 @@ export function evaluateAchievements(ctx: AchievementEvaluationContext): Achieve
   unlocked['growing_tall'] = hasHeight;
 
   // 23. Checkup Star
-  const checkupDone = ctx.childHeartStatus === 'checked' || ctx.childStomachStatus === 'celiac_tested' || secureStorage.getItem('hero_checkup_star') === 'true';
+  const checkupDone = ctx.strictIsolation
+    ? Boolean(ctx.childHeartStatus === 'checked' || ctx.childStomachStatus === 'celiac_tested' || ctx.checkupStar)
+    : (ctx.childHeartStatus === 'checked' || ctx.childStomachStatus === 'celiac_tested' || secureStorage.getItem('hero_checkup_star') === 'true');
   progress['checkup_star'] = checkupDone ? 1 : 0;
   unlocked['checkup_star'] = checkupDone;
 
   // 24. Cloud Cape
-  const driveBackup = Boolean(ctx.hasDriveBackup || secureStorage.getItem('hero_has_drive_backup') === 'true');
+  const driveBackup = ctx.strictIsolation
+    ? Boolean(ctx.hasDriveBackup)
+    : Boolean(ctx.hasDriveBackup || secureStorage.getItem('hero_has_drive_backup') === 'true');
   progress['cloud_cape'] = driveBackup ? 1 : 0;
   unlocked['cloud_cape'] = driveBackup;
 
   // 25. Birthday Cape
-  const bdayOpened = Boolean(ctx.birthdayPartyOpened || secureStorage.getItem('hero_birthday_celebrated') === 'true');
+  const bdayOpened = ctx.strictIsolation
+    ? Boolean(ctx.birthdayPartyOpened)
+    : Boolean(ctx.birthdayPartyOpened || secureStorage.getItem('hero_birthday_celebrated') === 'true');
   progress['birthday_cape'] = bdayOpened ? 1 : 0;
   unlocked['birthday_cape'] = bdayOpened;
 
@@ -723,7 +764,9 @@ export function evaluateAchievements(ctx: AchievementEvaluationContext): Achieve
   unlocked['one_year_hero'] = heroDays >= 365;
 
   // 28. Subscriber
-  const isSub = Boolean(ctx.isSubscriber || secureStorage.getItem('hero_is_subscriber') === 'true');
+  const isSub = ctx.strictIsolation
+    ? Boolean(ctx.isSubscriber)
+    : Boolean(ctx.isSubscriber || secureStorage.getItem('hero_is_subscriber') === 'true');
   progress['subscriber'] = isSub ? 1 : 0;
   unlocked['subscriber'] = isSub;
 
@@ -733,7 +776,9 @@ export function evaluateAchievements(ctx: AchievementEvaluationContext): Achieve
   unlocked['the_discipline_man'] = fullDaysCount >= 30;
 
   // Apply God Mode or Manual Overrides
-  const godModeUnlocked = ctx.godModeUnlockedAll || secureStorage.getItem('hero_god_mode_unlocked_all') === 'true';
+  const godModeUnlocked = ctx.strictIsolation
+    ? Boolean(ctx.godModeUnlockedAll)
+    : Boolean(ctx.godModeUnlockedAll || secureStorage.getItem('hero_god_mode_unlocked_all') === 'true');
   ACHIEVEMENTS_LIST.forEach(a => {
     if (godModeUnlocked || manualOverrides[a.id]) {
       unlocked[a.id] = true;
@@ -751,11 +796,30 @@ export function evaluateAchievements(ctx: AchievementEvaluationContext): Achieve
   };
 }
 
-export function unlockAllAchievementsInStorage() {
-  secureStorage.setItem('hero_god_mode_unlocked_all', 'true');
+export function unlockAllAchievementsInStorage(heroId?: string | null) {
+  if (heroId) {
+    secureStorage.setItem(`hero_god_mode_unlocked_all_${heroId}`, 'true');
+  } else {
+    secureStorage.setItem('hero_god_mode_unlocked_all', 'true');
+  }
 }
 
-export function resetAchievementsInStorage() {
+export function resetAchievementsInStorage(heroId?: string | null) {
   secureStorage.removeItem('hero_god_mode_unlocked_all');
   secureStorage.removeItem(STORAGE_UNLOCKED_KEY);
+  if (heroId) {
+    secureStorage.removeItem(`hero_god_mode_unlocked_all_${heroId}`);
+    secureStorage.removeItem(`${STORAGE_UNLOCKED_KEY}_${heroId}`);
+  }
+  try {
+    Object.keys(localStorage).forEach((k) => {
+      if (k.startsWith('hero_achievements_celebrated_ids_v1')) {
+        if (!heroId || k.endsWith(`_${heroId}`)) {
+          localStorage.removeItem(k);
+        }
+      }
+    });
+  } catch {
+    // ignore storage iteration error
+  }
 }

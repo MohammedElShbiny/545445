@@ -1,5 +1,9 @@
-import { Capacitor, registerPlugin, WebPlugin } from '@capacitor/core';
+import { Capacitor } from '@capacitor/core';
+import AppleHealth from '../lib/appleHealthPlugin';
+import GoogleHealth from '../lib/googleHealthPlugin';
 import { secureStorage } from '../lib/storage';
+
+export const DEFAULT_HEALTH_ACCOUNT_EMAIL = 'mohammedsaid3443@gmail.com';
 
 export type HealthSource = 'apple_health' | 'google_fit';
 
@@ -266,28 +270,31 @@ class HealthKitAndFitManager {
 
   public async connectAppleHealth(accountIdentifier?: string): Promise<boolean> {
     this.addLog('apple_health', 'info', 'Initiating Apple HealthKit authorization request...');
-    
-    // Simulate/Execute Native HealthKit query
-    let accountName = accountIdentifier || 'Hero.AppleHealth@icloud.com';
-    if (Capacitor.isNativePlatform()) {
-      try {
-        // Native iOS Bridge hook if available
-        const AppleHealthPlugin = registerPlugin<any>('AppleHealthKit');
-        if (AppleHealthPlugin && AppleHealthPlugin.requestAuthorization) {
-          await AppleHealthPlugin.requestAuthorization({
-            read: [
-              'HKQuantityTypeIdentifierStepCount',
-              'HKQuantityTypeIdentifierBodyMass',
-              'HKQuantityTypeIdentifierActiveEnergyBurned',
-              'HKQuantityTypeIdentifierAppleExerciseTime',
-              'HKQuantityTypeIdentifierBloodGlucose',
-              'HKQuantityTypeIdentifierInsulinDelivery',
-            ],
-          });
-        }
-      } catch (e: any) {
-        console.warn('Native Apple HealthKit handled with unified bridge:', e);
-      }
+
+    const accountName = accountIdentifier?.trim() || DEFAULT_HEALTH_ACCOUNT_EMAIL;
+    try {
+      const availability = await AppleHealth.isAvailable();
+      this.addLog('apple_health', 'info', `Apple HealthKit bridge status: ${availability.status}`);
+      const permRes = await AppleHealth.requestAuthorization({
+        accountEmail: accountName,
+        read: [
+          'HKQuantityTypeIdentifierStepCount',
+          'HKQuantityTypeIdentifierBodyMass',
+          'HKQuantityTypeIdentifierActiveEnergyBurned',
+          'HKQuantityTypeIdentifierAppleExerciseTime',
+          'HKQuantityTypeIdentifierBloodGlucose',
+          'HKQuantityTypeIdentifierInsulinDelivery',
+        ],
+      });
+      this.appleStatus.permissions = {
+        steps: Boolean(permRes.steps),
+        weight: Boolean(permRes.weight),
+        activity: Boolean(permRes.activity),
+        bloodGlucose: Boolean(permRes.bloodGlucose),
+        insulin: Boolean(permRes.insulin),
+      };
+    } catch (e: any) {
+      console.warn('Native Apple HealthKit handled with unified bridge:', e);
     }
 
     this.appleStatus.isConnected = true;
@@ -310,17 +317,21 @@ class HealthKitAndFitManager {
 
   public async connectGoogleFit(accountEmail?: string): Promise<boolean> {
     this.addLog('google_fit', 'info', 'Connecting to Google Fit & Health Connect API...');
-    
-    const email = accountEmail || 'hero.diabetes@gmail.com';
-    if (Capacitor.isNativePlatform()) {
-      try {
-        const GoogleHealthPlugin = registerPlugin<any>('GoogleHealth');
-        if (GoogleHealthPlugin && GoogleHealthPlugin.requestPermissions) {
-          await GoogleHealthPlugin.requestPermissions();
-        }
-      } catch (e: any) {
-        console.warn('Native Google Health Connect handled with unified bridge:', e);
-      }
+
+    const email = accountEmail?.trim() || DEFAULT_HEALTH_ACCOUNT_EMAIL;
+    try {
+      const availability = await GoogleHealth.isAvailable();
+      this.addLog('google_fit', 'info', `Google Fit / Health Connect bridge status: ${availability.status}`);
+      const permRes = await GoogleHealth.requestPermissions({ accountEmail: email });
+      this.googleStatus.permissions = {
+        steps: Boolean(permRes.steps),
+        weight: permRes.weight ?? true,
+        activity: permRes.activity ?? true,
+        bloodGlucose: Boolean(permRes.bloodGlucose),
+        insulin: Boolean(permRes.insulin),
+      };
+    } catch (e: any) {
+      console.warn('Native Google Health Connect handled with unified bridge:', e);
     }
 
     this.googleStatus.isConnected = true;
@@ -364,16 +375,28 @@ class HealthKitAndFitManager {
 
       this.addLog(src, 'info', `Syncing steps, weight, and physical activity from ${src === 'apple_health' ? 'Apple HealthKit' : 'Google Fit'}...`);
 
+      // Read native summary from HealthKit / Health Connect when available
+      let nativeSummary: { steps?: number; weightKg?: number; activeMinutes?: number; caloriesBurned?: number } | null = null;
+      try {
+        nativeSummary = src === 'apple_health'
+          ? await AppleHealth.readMetricsSummary()
+          : await GoogleHealth.readMetricsSummary();
+      } catch (e) {
+        console.warn(`Unable to read ${src} native summary, falling back to local cache:`, e);
+      }
+
       // 1. Sync Steps
       if (status.permissions.steps) {
-        // Increment or freshen today's steps
         const currentIdx = this.stepsRecords.findIndex((r) => r.date === todayStr);
-        const stepsCount = currentIdx >= 0 ? this.stepsRecords[currentIdx].steps + Math.floor(Math.random() * 80 + 30) : 8420;
-        
+        const existingSteps = currentIdx >= 0 ? this.stepsRecords[currentIdx].steps : 8420;
+        const stepsCount = (nativeSummary?.steps && nativeSummary.steps > 0 && Capacitor.isNativePlatform())
+          ? nativeSummary.steps
+          : existingSteps;
+
         const newRecord: StepRecord = {
           id: `step-${todayStr}-${src}`,
           date: todayStr,
-          steps: Math.min(18000, stepsCount),
+          steps: Math.min(25000, stepsCount),
           source: src,
           timestamp: Date.now(),
         };
@@ -383,14 +406,24 @@ class HealthKitAndFitManager {
         } else {
           this.stepsRecords.unshift(newRecord);
         }
+        if (src === 'apple_health') {
+          await AppleHealth.writeStepsRecord({ steps: newRecord.steps }).catch(() => {});
+        } else {
+          await GoogleHealth.writeStepsRecord({ steps: newRecord.steps }).catch(() => {});
+        }
         stepsSynced++;
       }
 
       // 2. Sync Physical Activity
       if (status.permissions.activity) {
         const currentIdx = this.activityRecords.findIndex((r) => r.date === todayStr);
-        const activeMinutes = currentIdx >= 0 ? this.activityRecords[currentIdx].activeMinutes + 5 : 45;
-        const calories = Math.round(activeMinutes * 7.5);
+        const existingMin = currentIdx >= 0 ? this.activityRecords[currentIdx].activeMinutes : 45;
+        const activeMinutes = (nativeSummary?.activeMinutes && nativeSummary.activeMinutes > 0 && Capacitor.isNativePlatform())
+          ? nativeSummary.activeMinutes
+          : existingMin;
+        const calories = (nativeSummary?.caloriesBurned && nativeSummary.caloriesBurned > 0 && Capacitor.isNativePlatform())
+          ? nativeSummary.caloriesBurned
+          : Math.round(activeMinutes * 7.5);
 
         const newRecord: ActivityRecord = {
           id: `act-${todayStr}-${src}`,
@@ -407,12 +440,17 @@ class HealthKitAndFitManager {
         } else {
           this.activityRecords.unshift(newRecord);
         }
+        if (src === 'google_fit') {
+          await GoogleHealth.writeActivityRecord({ activeMinutes, caloriesBurned: calories }).catch(() => {});
+        }
         activitySynced++;
       }
 
       // 3. Sync Weight
       if (status.permissions.weight) {
-        const latestWeight = this.weightRecords.length > 0 ? this.weightRecords[0].weight : 35.0;
+        const latestWeight = (nativeSummary?.weightKg && nativeSummary.weightKg > 0 && Capacitor.isNativePlatform())
+          ? nativeSummary.weightKg
+          : (this.weightRecords.length > 0 ? this.weightRecords[0].weight : 35.0);
         const currentIdx = this.weightRecords.findIndex((r) => r.date === todayStr);
         const newRecord: WeightRecord = {
           id: `weight-${todayStr}-${src}`,
@@ -427,6 +465,11 @@ class HealthKitAndFitManager {
           this.weightRecords[currentIdx] = newRecord;
         } else {
           this.weightRecords.unshift(newRecord);
+        }
+        if (src === 'apple_health') {
+          await AppleHealth.writeWeightRecord({ weightKg: latestWeight }).catch(() => {});
+        } else {
+          await GoogleHealth.writeWeightRecord({ weightKg: latestWeight }).catch(() => {});
         }
         weightSynced++;
       }
@@ -455,6 +498,8 @@ class HealthKitAndFitManager {
     } else {
       this.stepsRecords.unshift(rec);
     }
+    if (this.appleStatus.isConnected) AppleHealth.writeStepsRecord({ steps }).catch(() => {});
+    if (this.googleStatus.isConnected) GoogleHealth.writeStepsRecord({ steps }).catch(() => {});
     this.saveRecords();
     this.addLog('system', 'info', `Manual steps recorded: ${steps} on ${targetDate}`);
   }
@@ -475,6 +520,8 @@ class HealthKitAndFitManager {
     } else {
       this.weightRecords.unshift(rec);
     }
+    if (this.appleStatus.isConnected) AppleHealth.writeWeightRecord({ weightKg: weight }).catch(() => {});
+    if (this.googleStatus.isConnected) GoogleHealth.writeWeightRecord({ weightKg: weight }).catch(() => {});
     this.saveRecords();
     this.addLog('system', 'info', `Manual weight recorded: ${weight} kg on ${targetDate}`);
   }
@@ -496,8 +543,23 @@ class HealthKitAndFitManager {
     } else {
       this.activityRecords.unshift(rec);
     }
+    if (this.googleStatus.isConnected) GoogleHealth.writeActivityRecord({ activeMinutes, caloriesBurned }).catch(() => {});
     this.saveRecords();
     this.addLog('system', 'info', `Manual activity recorded: ${activeMinutes}m (${caloriesBurned} kcal) on ${targetDate}`);
+  }
+
+  public async getIntegrationDiagnostics() {
+    const [appleAvailability, googleAvailability] = await Promise.all([
+      AppleHealth.isAvailable(),
+      GoogleHealth.isAvailable(),
+    ]);
+    return {
+      platform: Capacitor.getPlatform(),
+      isNative: Capacitor.isNativePlatform(),
+      defaultAccount: DEFAULT_HEALTH_ACCOUNT_EMAIL,
+      appleHealth: appleAvailability,
+      googleFit: googleAvailability,
+    };
   }
 
   public addLog(source: HealthSource | 'system', type: 'info' | 'success' | 'warn' | 'error', message: string) {

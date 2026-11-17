@@ -1,0 +1,78 @@
+{
+  "entities": {
+    "UserVault": {
+      "title": "UserVault",
+      "description": "Encrypted hero user identity and profile vault keyed by Firebase Auth UID. All PII (name, Gmail, clinical settings) is stored inside AES-256-GCM ciphertext; lookup uses a salted SHA-256 digest.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication user UID owning this vault document."
+        },
+        "identityHash": {
+          "type": "string",
+          "description": "64-character salted SHA-256 hex digest of normalized user identity for privacy-preserving cross-database matching with Supabase."
+        },
+        "encryptedProfile": {
+          "type": "string",
+          "description": "AES-256-GCM encrypted JSON envelope containing hero name, Gmail, age, emergency contacts, and clinical ratios."
+        },
+        "syncVersion": {
+          "type": "integer",
+          "description": "Monotonic sync counter for dual-database conflict resolution."
+        },
+        "updatedAt": {
+          "type": "integer",
+          "description": "Epoch millisecond timestamp of last encrypted profile update."
+        }
+      },
+      "required": ["uid", "identityHash", "encryptedProfile", "syncVersion", "updatedAt"]
+    },
+    "SyncVaultRecord": {
+      "title": "SyncVaultRecord",
+      "description": "Encrypted glucose log, meal history, and achievement vault mirrored in real time across Firebase Firestore and Supabase.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this sync vault record."
+        },
+        "identityHash": {
+          "type": "string",
+          "description": "64-character salted SHA-256 hex digest linking Firebase and Supabase vault records without storing cleartext email."
+        },
+        "encryptedPayload": {
+          "type": "string",
+          "description": "AES-256-GCM encrypted JSON package storing readings, meal history, achievements, and dual-sync metadata."
+        },
+        "recordCount": {
+          "type": "integer",
+          "description": "Number of glucose daily reading records contained inside the encrypted payload."
+        },
+        "source": {
+          "type": "string",
+          "description": "Origin sync channel identifier (web, gateway, failover)."
+        },
+        "updatedAt": {
+          "type": "integer",
+          "description": "Epoch millisecond timestamp of last dual-sync write."
+        }
+      },
+      "required": ["ownerUid", "identityHash", "encryptedPayload", "recordCount", "source", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserVault"
+      },
+      "description": "Owner-only encrypted user identity and profile vault."
+    },
+    "/users/{userId}/syncVault/{vaultId}": {
+      "schema": {
+        "$ref": "#/entities/SyncVaultRecord"
+      },
+      "description": "Owner-only encrypted glucose readings, meals, and dual-sync vault subcollection."
+    }
+  }
+}

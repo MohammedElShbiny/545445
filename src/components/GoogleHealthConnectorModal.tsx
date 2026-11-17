@@ -78,7 +78,7 @@ export const GoogleHealthConnectorModal: React.FC<GoogleHealthConnectorModalProp
     setIsSyncing(true);
     try {
       addLog(isRtl ? 'طلب إذن الوصول إلى مزامنة Google Health...' : 'Requesting permissions for Google Health Connect...', 'info');
-      const granted = await GoogleHealth.requestPermissions();
+      const granted = await GoogleHealth.requestPermissions({ accountEmail: 'mohammedsaid3443@gmail.com' });
       setPermissions(granted);
       setIsConnected(true);
       localStorage.setItem('hero_health_connect_connected', 'true');

@@ -51,5 +51,11 @@
 	<string>We need access to your photo library to upload food photos.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>We need access to your photo library to save food photos.</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>Hero Diabetes Manager reads your steps, body weight, active energy burned, exercise minutes, blood glucose, and insulin records from Apple HealthKit to personalize glycemic insights.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Hero Diabetes Manager writes your blood glucose measurements, insulin doses, and step or weight logs securely to Apple HealthKit.</string>
+	<key>HeroHealthDefaultAccount</key>
+	<string>mohammedsaid3443@gmail.com</string>
 </dict>
 </plist>
