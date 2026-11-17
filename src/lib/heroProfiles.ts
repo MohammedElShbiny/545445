@@ -2,7 +2,6 @@ import { secureStorage } from './storage';
 
 export interface HeroAchievementFlags {
   visitedStory?: boolean;
-  usedAskHero?: boolean;
   hasExportedReport?: boolean;
   hasDriveBackup?: boolean;
   birthdayCelebrated?: boolean;

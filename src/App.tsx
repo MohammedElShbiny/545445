@@ -804,7 +804,6 @@ export default function App() {
       targetSteps: healthSnapshot.stepGoal,
       activeMinutesStreak: healthSnapshot.activeMinutesStreak,
       visitedStoryTime: (isOnboarded && activeTab === 'sugarStory') || Boolean(heroAchievementFlags.visitedStory),
-      usedAskHero: Boolean(heroAchievementFlags.usedAskHero),
       hasExportedReport: Boolean(heroAchievementFlags.hasExportedReport),
       hasDriveBackup: Boolean(heroAchievementFlags.hasDriveBackup),
       birthdayPartyOpened: showBirthdayPartyModal || Boolean(heroAchievementFlags.birthdayCelebrated),
@@ -838,6 +837,8 @@ export default function App() {
 
   // Live Achievement Unlock Celebration Queue & Detection
   const [celebrationQueue, setCelebrationQueue] = useState<Achievement[]>([]);
+  const bootBaselinedHeroRef = useRef<Set<string>>(new Set());
+  const prevUnlockedByHeroRef = useRef<Record<string, Record<string, boolean>>>({});
   const wasInitiallyOnboardedRef = useRef<boolean>(
     Boolean(secureStorage.getItem('hero_name') && secureStorage.getItem('hero_age'))
   );
@@ -853,41 +854,55 @@ export default function App() {
 
   useEffect(() => {
     if (!isCelebrationBaselineReady) return;
-    if (!isOnboarded && wasInitiallyOnboardedRef.current) return;
+    if (!isOnboarded || !activeHeroId) return;
 
-    const storageKey = `hero_achievements_celebrated_ids_v1_${activeHeroId || 'default'}`;
+    const storageKey = `hero_achievements_celebrated_ids_v2_${activeHeroId}`;
     const rawStored = secureStorage.getItem(storageKey);
+    const prevSnapshot = prevUnlockedByHeroRef.current[activeHeroId];
     const currentlyUnlockedIds = ACHIEVEMENTS_LIST
       .filter((a) => achievementStats.unlocked[a.id])
       .map((a) => a.id);
 
-    // First-time baseline snapshot when key does not yet exist
+    // Seed pre-existing hero's historical badges ONLY once on boot if no v2 tracking key existed
     if (rawStored === null) {
-      if (wasInitiallyOnboardedRef.current) {
-        // Existing user opening app for the first time with live popups: record already-earned badges silently
+      if (wasInitiallyOnboardedRef.current && !bootBaselinedHeroRef.current.has(activeHeroId) && !prevSnapshot) {
+        bootBaselinedHeroRef.current.add(activeHeroId);
         secureStorage.setItem(storageKey, currentlyUnlockedIds);
+        prevUnlockedByHeroRef.current[activeHeroId] = { ...achievementStats.unlocked };
         return;
       } else {
-        // Brand-new user starting fresh: baseline empty so first wins celebrate immediately
+        bootBaselinedHeroRef.current.add(activeHeroId);
         secureStorage.setItem(storageKey, []);
       }
+    } else {
+      bootBaselinedHeroRef.current.add(activeHeroId);
     }
 
+    const parsedStored = secureStorage.getJson(storageKey, []);
     const storedCelebrated = new Set<string>(
-      Array.isArray(secureStorage.getJson(storageKey, []))
-        ? (secureStorage.getJson(storageKey, []) as string[])
+      Array.isArray(parsedStored)
+        ? (parsedStored as string[]).filter((id) => Boolean(achievementStats.unlocked[id]))
         : []
     );
 
+    // Prune any badges that are no longer unlocked so re-earning them always triggers a pop-up
+    if (Array.isArray(parsedStored) && storedCelebrated.size !== parsedStored.length) {
+      secureStorage.setItem(storageKey, Array.from(storedCelebrated));
+    }
+
     const newlyUnlocked = ACHIEVEMENTS_LIST.filter(
-      (a) => achievementStats.unlocked[a.id] && !storedCelebrated.has(a.id)
+      (a) =>
+        achievementStats.unlocked[a.id] &&
+        (!storedCelebrated.has(a.id) || (prevSnapshot !== undefined && prevSnapshot[a.id] === false))
     );
+
+    prevUnlockedByHeroRef.current[activeHeroId] = { ...achievementStats.unlocked };
 
     if (newlyUnlocked.length > 0) {
       newlyUnlocked.forEach((a) => storedCelebrated.add(a.id));
       secureStorage.setItem(storageKey, Array.from(storedCelebrated));
 
-      // If many unlock simultaneously (e.g., God Mode Unlock All), showcase the highest tier badge cleanly
+      // If many unlock simultaneously (e.g., God Mode Unlock All), showcase the top 3 highest tier badges cleanly
       if (newlyUnlocked.length > 5) {
         const tierRank: Record<Achievement['tier'], number> = {
           legendary: 5,
@@ -896,11 +911,15 @@ export default function App() {
           silver: 2,
           bronze: 1,
         };
-        const topBadge = [...newlyUnlocked].sort((a, b) => tierRank[b.tier] - tierRank[a.tier])[0];
-        if (topBadge) {
-          setCelebrationQueue((prev) =>
-            prev.some((p) => p.id === topBadge.id) ? prev : [...prev, topBadge]
-          );
+        const topBadges = [...newlyUnlocked]
+          .sort((a, b) => tierRank[b.tier] - tierRank[a.tier])
+          .slice(0, 3);
+        if (topBadges.length > 0) {
+          setCelebrationQueue((prev) => {
+            const existing = new Set(prev.map((p) => p.id));
+            const toAdd = topBadges.filter((b) => !existing.has(b.id));
+            return toAdd.length > 0 ? [...prev, ...toAdd] : prev;
+          });
         }
       } else {
         setCelebrationQueue((prev) => {
@@ -1425,7 +1444,6 @@ export default function App() {
         userFoods: h.userFoods || [],
         createdAt: h.createdAt,
         visitedStoryTime: Boolean(h.achievementFlags?.visitedStory),
-        usedAskHero: Boolean(h.achievementFlags?.usedAskHero),
         hasExportedReport: Boolean(h.achievementFlags?.hasExportedReport),
         hasDriveBackup: Boolean(h.achievementFlags?.hasDriveBackup),
         birthdayPartyOpened: Boolean(h.achievementFlags?.birthdayCelebrated),
@@ -2657,7 +2675,6 @@ export default function App() {
 
         const migratedFlags: HeroAchievementFlags = {
           visitedStory: secureStorage.getItem('hero_visited_story') === 'true',
-          usedAskHero: secureStorage.getItem('hero_used_ask_hero') === 'true',
           hasExportedReport: secureStorage.getItem('hero_exported_report') === 'true',
           hasDriveBackup: secureStorage.getItem('hero_has_drive_backup') === 'true',
           birthdayCelebrated: secureStorage.getItem('hero_birthday_celebrated') === 'true',
@@ -3123,6 +3140,14 @@ export default function App() {
 
     clearLegacyFlatHeroKeys();
 
+    const targetCelebratedKey = `hero_achievements_celebrated_ids_v2_${targetHeroId}`;
+    if (secureStorage.getItem(targetCelebratedKey) === null) {
+      const priorUnlocked = Array.isArray(targetHero.unlockedAchievements) ? targetHero.unlockedAchievements : [];
+      secureStorage.setItem(targetCelebratedKey, priorUnlocked);
+    }
+    bootBaselinedHeroRef.current.add(targetHeroId);
+    delete prevUnlockedByHeroRef.current[targetHeroId];
+
     setActiveHeroIdState(targetHeroId);
     setActiveHeroId(targetHeroId);
 
@@ -3217,6 +3242,9 @@ export default function App() {
     if (!confirmed) return;
 
     resetAchievementsInStorage(targetHeroId);
+    secureStorage.removeItem(`hero_achievements_celebrated_ids_v1_${targetHeroId}`);
+    secureStorage.removeItem(`hero_achievements_celebrated_ids_v2_${targetHeroId}`);
+    delete prevUnlockedByHeroRef.current[targetHeroId];
     secureStorage.removeItem(`hero_readings_${targetHeroId}`);
     secureStorage.removeItem(`hero_auto_backups_${targetHeroId}`);
 
@@ -3243,6 +3271,8 @@ export default function App() {
 
       if (isFreshHero) {
         resetAchievementsInStorage(heroIdToUse);
+        bootBaselinedHeroRef.current.add(heroIdToUse);
+        delete prevUnlockedByHeroRef.current[heroIdToUse];
         setHeroAchievementFlags({});
         setAutoBackups([]);
       }
@@ -3261,7 +3291,6 @@ export default function App() {
         userFoods,
         createdAt: Date.now(),
         visitedStoryTime: Boolean(initialFlags.visitedStory),
-        usedAskHero: Boolean(initialFlags.usedAskHero),
         hasExportedReport: Boolean(initialFlags.hasExportedReport),
         hasDriveBackup: Boolean(initialFlags.hasDriveBackup),
         birthdayPartyOpened: Boolean(initialFlags.birthdayCelebrated),
@@ -3567,7 +3596,6 @@ export default function App() {
 
     if (!checkAiRateLimit()) return;
 
-    markHeroAchievementFlag('usedAskHero', true);
     setIsAiLoading(true);
     let result = null;
 
@@ -3664,7 +3692,6 @@ export default function App() {
 
       rec.onstart = () => {
         setIsSearchMicListening(true);
-        markHeroAchievementFlag('usedAskHero', true);
       };
 
       rec.onresult = (event: any) => {
@@ -3708,7 +3735,6 @@ export default function App() {
 
     setIsUnifiedLoading(true);
     setUnifiedStatusMessage(null);
-    markHeroAchievementFlag('usedAskHero', true);
 
     try {
       const response = await unifiedAiSearch(searchStr, language);
@@ -4592,6 +4618,7 @@ export default function App() {
             {/* Quick Settings Trigger */}
             <button
               type="button"
+              data-tour-id="tour-settings-btn"
               onClick={() => {
                 setShowSettingsModal(true);
               }}
@@ -4985,7 +5012,7 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="neumorphic-card p-5 space-y-4">
+                <div data-tour-id="tour-calculator-card" className="neumorphic-card p-5 space-y-4">
                   {/* Quick Meal Ratio Tabs */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                     {[
@@ -5765,7 +5792,7 @@ export default function App() {
                   </div>
                 </div>
                 
-                <div className="neumorphic-card p-6 space-y-6">
+                <div data-tour-id="tour-log-card" className="neumorphic-card p-6 space-y-6">
                   <div className="flex items-center gap-4 border-b border-gray-100 pb-4 flex-wrap">
                     <div className="text-center px-4 border-r border-gray-100">
                       <p className="text-sm text-gray-400 font-bold uppercase">{language === 'ar' ? 'القياسات' : 'Measurements'}</p>
@@ -6228,6 +6255,7 @@ export default function App() {
 
               {/* SOS Main Trigger */}
               <button 
+                data-tour-id="tour-emergency-card"
                 onClick={() => setIsEmergency(true)}
                 className="w-full py-10 bg-red-600 text-white rounded-[40px] shadow-2xl shadow-red-200 flex flex-col items-center justify-center gap-4 active:scale-95 transition-all border-b-8 border-red-800 group"
               >
@@ -6390,7 +6418,7 @@ export default function App() {
               className="space-y-8"
             >
               {/* Loaded Hero State Overview Card */}
-              <div className="neumorphic-card p-6 sm:p-8 space-y-5">
+              <div data-tour-id="tour-hero-card" className="neumorphic-card p-6 sm:p-8 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div className="space-y-1">
                     <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">
@@ -6427,6 +6455,7 @@ export default function App() {
                     </button>
                     <button
                       type="button"
+                      data-tour-id="tour-sync-button"
                       onClick={() => setShowAuthModal(true)}
                       className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm"
                     >
@@ -6648,7 +6677,7 @@ export default function App() {
                 onUnlockAllBadges={() => {
                   markHeroAchievementFlag('godModeUnlockedAll', true);
                   unlockAllAchievementsInStorage(activeHeroId);
-                  showToast(language === 'ar' ? '🎉 تم فتح جميع الأوسمة والتحديات (٢٩ وسام) لهذا البطل!' : '🎉 All 29 badges & achievements unlocked for this hero!');
+                  showToast(language === 'ar' ? `🎉 تم فتح جميع الأوسمة والتحديات (${ACHIEVEMENTS_LIST.length} وساماً) لهذا البطل!` : `🎉 All ${ACHIEVEMENTS_LIST.length} badges & achievements unlocked for this hero!`);
                 }}
                 onTriggerParty={() => {
                   setShowBirthdayPartyModal(true);
@@ -7928,7 +7957,7 @@ export default function App() {
                 onUnlockAllBadges={() => {
                   markHeroAchievementFlag('godModeUnlockedAll', true);
                   unlockAllAchievementsInStorage(activeHeroId);
-                  showToast(language === 'ar' ? '🎉 تم فتح جميع الأوسمة والتحديات (٢٩ وسام) لهذا البطل!' : '🎉 All 29 badges & achievements unlocked for this hero!');
+                  showToast(language === 'ar' ? `🎉 تم فتح جميع الأوسمة والتحديات (${ACHIEVEMENTS_LIST.length} وساماً) لهذا البطل!` : `🎉 All ${ACHIEVEMENTS_LIST.length} badges & achievements unlocked for this hero!`);
                 }}
                 onTriggerParty={() => {
                   setShowBirthdayPartyModal(true);
@@ -8507,7 +8536,7 @@ export default function App() {
           onUnlockAllBadges={() => {
             markHeroAchievementFlag('godModeUnlockedAll', true);
             unlockAllAchievementsInStorage(activeHeroId);
-            showToast(language === 'ar' ? '🎉 تم فتح جميع الأوسمة والتحديات (٢٩ وسام) لهذا البطل!' : '🎉 All 29 badges & achievements unlocked for this hero!');
+            showToast(language === 'ar' ? `🎉 تم فتح جميع الأوسمة والتحديات (${ACHIEVEMENTS_LIST.length} وساماً) لهذا البطل!` : `🎉 All ${ACHIEVEMENTS_LIST.length} badges & achievements unlocked for this hero!`);
           }}
           onTriggerParty={() => {
             setShowBirthdayPartyModal(true);
@@ -9234,6 +9263,32 @@ export default function App() {
         onClose={() => setShowTourGuide(false)}
         language={language === 'ar' ? 'ar' : 'en'}
         onNavigateTab={(tabId) => setActiveTab(tabId)}
+        onGoToSection={(section) => {
+          if (section === 'sync') {
+            setActiveTab('hero');
+            setShowAuthModal(true);
+            return;
+          }
+          if (section === 'permissions') {
+            setSettingsTab('general');
+            setShowSettingsModal(true);
+            return;
+          }
+          setActiveTab(section);
+          const tourTargetMap: Record<string, string> = {
+            hero: 'tour-hero-card',
+            calculator: 'tour-calculator-card',
+            log: 'tour-log-card',
+            emergency: 'tour-emergency-card',
+          };
+          const targetAttr = tourTargetMap[section];
+          if (targetAttr) {
+            window.setTimeout(() => {
+              const el = document.querySelector(`[data-tour-id="${targetAttr}"]`) as HTMLElement | null;
+              el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }, 140);
+          }
+        }}
         showToast={showToast}
       />
 

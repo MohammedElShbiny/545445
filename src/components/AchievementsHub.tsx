@@ -211,7 +211,7 @@ export const AchievementsHub: React.FC<AchievementsHubProps> = memo(({
             <div className="space-y-1.5 flex-1">
               <div className="flex items-center gap-2">
                 <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-indigo-500/30 text-indigo-200 border border-indigo-400/30">
-                  {isAr ? 'منظومة بطولات هيرو (٢٩ وسام)' : 'Hero Badges System (29 Badges)'}
+                  {isAr ? `منظومة بطولات هيرو (${ACHIEVEMENTS_LIST.length} وساماً)` : `Hero Badges System (${ACHIEVEMENTS_LIST.length} Badges)`}
                 </span>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400/20 text-amber-300">
                   {totalUnlocked === totalCount ? (isAr ? '👑 بطل متوج' : '👑 Master Hero') : (isAr ? '⭐ رحلة البطولة' : '⭐ Hero Journey')}

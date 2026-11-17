@@ -21,10 +21,10 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
     num: 1,
     titleEn: 'New Hero',
     titleAr: 'بطل جديد',
-    descEn: 'Name, age, and photo are saved',
-    descAr: 'تم حفظ الاسم، العمر، والصورة الشخصية للبطل',
-    whyItMattersEn: 'First win on the profile screen, easy for a younger child.',
-    whyItMattersAr: 'أول فوز وبداية المشوار في شاشة الملف الشخصي، بسيط ومحفز للأطفال.',
+    descEn: 'Hero name and age are saved in profile',
+    descAr: 'تم حفظ اسم وعمر البطل والبدء في رحلته',
+    whyItMattersEn: 'First win on creating your profile, rewarding every new hero.',
+    whyItMattersAr: 'أول فوز وبداية المشوار عند إنشاء ملف البطل.',
     category: 'starter',
     tier: 'bronze',
     icon: 'UserCheck',
@@ -101,22 +101,8 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
     maxProgress: 1
   },
   {
-    id: 'ask_hero',
-    num: 7,
-    titleEn: 'Ask Hero',
-    titleAr: 'اسأل هيرو',
-    descEn: 'AI food search or voice meal logging is used once',
-    descAr: 'استخدام البحث الذكي أو التسجيل الصوتي للوجبات',
-    whyItMattersEn: 'Ties the mic and "say Hero" assistant to a real task.',
-    whyItMattersAr: 'ربط الميكروفون ومساعد الذكاء الاصطناعي بمهمة تغذية حقيقية وسريعة.',
-    category: 'meals',
-    tier: 'bronze',
-    icon: 'Mic',
-    maxProgress: 1
-  },
-  {
     id: 'morning_spark',
-    num: 8,
+    num: 7,
     titleEn: 'Morning Spark',
     titleAr: 'شرارة الصباح',
     descEn: 'Before-breakfast is logged on 5 different days',
@@ -130,7 +116,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'full_day_map',
-    num: 9,
+    num: 8,
     titleEn: 'Full Day Map',
     titleAr: 'خريطة اليوم',
     descEn: 'All 8 glucose slots are filled in one day',
@@ -144,7 +130,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'night_guard',
-    num: 10,
+    num: 9,
     titleEn: 'Night Guard',
     titleAr: 'حارس الليل',
     descEn: 'Before-bed is logged on 7 days',
@@ -158,7 +144,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'seven_day_streak',
-    num: 11,
+    num: 10,
     titleEn: 'Seven-Day Streak',
     titleAr: 'سلسلة ٧ أيام',
     descEn: 'At least one reading on 7 days in a row',
@@ -172,7 +158,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'before_and_after',
-    num: 12,
+    num: 11,
     titleEn: 'Before and After',
     titleAr: 'قبل وبعد',
     descEn: 'A before-meal reading and the 2-hour reading are both filled, 10 times',
@@ -186,7 +172,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'truth_teller',
-    num: 13,
+    num: 12,
     titleEn: 'Truth Teller',
     titleAr: 'صادق البطل',
     descEn: 'A high or a low is logged instead of left blank',
@@ -200,7 +186,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'bounce_back',
-    num: 14,
+    num: 13,
     titleEn: 'Bounce Back',
     titleAr: 'رجوع قوي',
     descEn: 'After a low or a high, the next slot that day is logged too',
@@ -214,7 +200,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'week_of_showing_up',
-    num: 15,
+    num: 14,
     titleEn: 'Week of Showing Up',
     titleAr: 'أسبوع الالتزام',
     descEn: '5 days in a week with at least 4 of 8 slots filled',
@@ -228,7 +214,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'carb_captain',
-    num: 16,
+    num: 15,
     titleEn: 'Carb Captain',
     titleAr: 'قبطان الكربوهيدرات',
     descEn: '25 meals saved in history',
@@ -242,7 +228,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'step_spark',
-    num: 17,
+    num: 16,
     titleEn: 'Step Spark',
     titleAr: 'شرارة الخطوات',
     descEn: 'The daily step goal is reached once',
@@ -256,7 +242,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'move_streak',
-    num: 18,
+    num: 17,
     titleEn: 'Move Streak',
     titleAr: 'سلسلة الحركة',
     descEn: 'The activity-minutes goal is hit on 3 days',
@@ -270,7 +256,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'safety_squad',
-    num: 19,
+    num: 18,
     titleEn: 'Safety Squad',
     titleAr: 'فريق الأمان',
     descEn: 'At least one emergency phone is saved',
@@ -284,7 +270,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'allergy_card',
-    num: 20,
+    num: 19,
     titleEn: 'Allergy Card',
     titleAr: 'بطاقة الحساسية',
     descEn: 'Allergies are filled in, including "none"',
@@ -298,7 +284,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'doctor_report',
-    num: 21,
+    num: 20,
     titleEn: 'Report for the Doctor',
     titleAr: 'تقرير للطبيب',
     descEn: 'A PDF, Excel, or photo report is exported once',
@@ -312,7 +298,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'growing_tall',
-    num: 22,
+    num: 21,
     titleEn: 'Growing Tall',
     titleAr: 'طولي بيزيد',
     descEn: 'Height is saved in the child health tracker',
@@ -326,7 +312,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'checkup_star',
-    num: 23,
+    num: 22,
     titleEn: 'Checkup Star',
     titleAr: 'نجم الفحص',
     descEn: 'A grown-up marks the heart or stomach checkup as done',
@@ -340,7 +326,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'cloud_cape',
-    num: 24,
+    num: 23,
     titleEn: 'Cloud Cape',
     titleAr: 'عباءة السحابة',
     descEn: 'A backup is saved to Google Drive',
@@ -354,7 +340,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'birthday_cape',
-    num: 25,
+    num: 24,
     titleEn: 'Birthday Cape',
     titleAr: 'عباءة العيد',
     descEn: 'The birthday party is opened on their birthday',
@@ -368,7 +354,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'six_months_in',
-    num: 26,
+    num: 25,
     titleEn: 'Six Months In',
     titleAr: 'ستة شهور',
     descEn: 'The hero has used the app for 6 months from profile creation',
@@ -382,7 +368,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'one_year_hero',
-    num: 27,
+    num: 26,
     titleEn: 'One Year Hero',
     titleAr: 'بطل السنة',
     descEn: 'The hero has used the app for 1 full year',
@@ -396,7 +382,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'subscriber',
-    num: 28,
+    num: 27,
     titleEn: 'Subscriber',
     titleAr: 'مشترك البطل',
     descEn: 'The hero buys the app subscription',
@@ -410,7 +396,7 @@ export const ACHIEVEMENTS_LIST: Achievement[] = [
   },
   {
     id: 'the_discipline_man',
-    num: 29,
+    num: 28,
     titleEn: 'The Discipline Man',
     titleAr: 'رجل الانضباط',
     descEn: 'Every daily log slot is filled for a whole month (all 8 readings every day)',
@@ -452,7 +438,6 @@ export interface AchievementEvaluationContext {
   targetSteps?: number;
   activeMinutesStreak?: number;
   visitedStoryTime?: boolean;
-  usedAskHero?: boolean;
   hasExportedReport?: boolean;
   hasDriveBackup?: boolean;
   birthdayPartyOpened?: boolean;
@@ -486,11 +471,9 @@ export function evaluateAchievements(ctx: AchievementEvaluationContext): Achieve
   const heroDays = Math.floor(heroAgeMs / (1000 * 60 * 60 * 24));
 
   // 1. New Hero
-  const photo = ctx.userImage || ctx.userPhoto;
   const hasProfile = Boolean(
     ctx.userName && ctx.userName.trim().length > 0 &&
-    ctx.userAge !== '' && Number(ctx.userAge) > 0 &&
-    photo && photo.length > 0
+    ctx.userAge !== '' && Number(ctx.userAge) > 0
   );
   progress['new_hero'] = hasProfile ? 1 : 0;
   unlocked['new_hero'] = hasProfile;
@@ -559,14 +542,7 @@ export function evaluateAchievements(ctx: AchievementEvaluationContext): Achieve
   progress['kitchen_inventor'] = Math.min(1, customCount);
   unlocked['kitchen_inventor'] = customCount >= 1;
 
-  // 7. Ask Hero
-  const usedAi = ctx.strictIsolation
-    ? Boolean(ctx.usedAskHero)
-    : Boolean(ctx.usedAskHero || secureStorage.getItem('hero_used_ask_hero') === 'true');
-  progress['ask_hero'] = usedAi ? 1 : 0;
-  unlocked['ask_hero'] = usedAi;
-
-  // 8. Morning Spark (Before-breakfast on 5 different days)
+  // 7. Morning Spark (Before-breakfast on 5 different days)
   const morningDays = (ctx.dailyReadings || []).filter(r => r.beforeBreakfast && r.beforeBreakfast.trim() !== '').length;
   progress['morning_spark'] = Math.min(5, morningDays);
   unlocked['morning_spark'] = morningDays >= 5;
@@ -810,13 +786,17 @@ export function resetAchievementsInStorage(heroId?: string | null) {
   if (heroId) {
     secureStorage.removeItem(`hero_god_mode_unlocked_all_${heroId}`);
     secureStorage.removeItem(`${STORAGE_UNLOCKED_KEY}_${heroId}`);
+    secureStorage.removeItem(`hero_achievements_celebrated_ids_v1_${heroId}`);
+    secureStorage.setItem(`hero_achievements_celebrated_ids_v2_${heroId}`, []);
+    return;
   }
   try {
     Object.keys(localStorage).forEach((k) => {
-      if (k.startsWith('hero_achievements_celebrated_ids_v1')) {
-        if (!heroId || k.endsWith(`_${heroId}`)) {
-          localStorage.removeItem(k);
-        }
+      if (
+        k.startsWith('hero_achievements_celebrated_ids_v1') ||
+        k.startsWith('hero_achievements_celebrated_ids_v2')
+      ) {
+        localStorage.removeItem(k);
       }
     });
   } catch {
